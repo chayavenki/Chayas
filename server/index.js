@@ -591,7 +591,16 @@ async function serveApi(request, response, url) {
     if (typeof body.message !== "string" || !body.message.trim() || body.message.length > 2_000) {
       return sendJson(response, 400, { error: "Enter a message between 1 and 2,000 characters." });
     }
-    let contextText = "";\n    if (body.context && typeof body.context === "object") {\n      try {\n        contextText = JSON.stringify(body.context).slice(0, 20_000);\n      } catch {\n        return sendJson(response, 400, { error: "Dashboard context must be valid JSON data." });\n      }\n    } else if (typeof body.context === "string") {\n      contextText = body.context.slice(0, 20_000);\n    }
+    let contextText = "";
+    if (body.context && typeof body.context === "object") {
+      try {
+        contextText = JSON.stringify(body.context).slice(0, 20_000);
+      } catch {
+        return sendJson(response, 400, { error: "Dashboard context must be valid JSON data." });
+      }
+    } else if (typeof body.context === "string") {
+      contextText = body.context.slice(0, 20_000);
+    }
     const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
     const prompt = [
       "You are the market research assistant inside PulseOptimus Prime, an India-markets dashboard.",
@@ -600,9 +609,9 @@ async function serveApi(request, response, url) {
       "If data is missing or stale, say so. Do not make guaranteed predictions or personalized investment recommendations.",
       "This application is paper-trading only and does not place broker orders. Encourage risk controls and explain uncertainty.",
       "Answer in concise, practical language. This is educational market analysis, not financial advice.",
-      contextText ? "Current dashboard context (JSON):\\n" + contextText : "No dashboard context was supplied.",
+      contextText ? "Current dashboard context (JSON):\n" + contextText : "No dashboard context was supplied.",
       "User question: " + body.message.trim(),
-    ].join("\\n\\n");
+    ].join("\n\n");
     let result;
     try {
       const upstream = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`, {
@@ -629,7 +638,7 @@ async function serveApi(request, response, url) {
     }
     const answer = result?.candidates?.[0]?.content?.parts
       ?.map((part) => typeof part.text === "string" ? part.text : "")
-      .join("\\n")
+      .join("\n")
       .trim();
     if (!answer) return sendJson(response, 502, { error: "Gemini returned no text. Try rephrasing your question." });
     return sendJson(response, 200, { answer, model });
