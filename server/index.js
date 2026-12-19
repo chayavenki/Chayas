@@ -14,8 +14,10 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import {
   ADMIN_EMAIL,
   ADMIN_PHONE,
+  hasCurrentPin,
   indiaDateKey,
   isAdminIdentity,
+  isFourDigitLoginCode,
   nextIndiaMidnight,
   normalizePhoneNumber,
   sessionExpiry,
@@ -118,7 +120,7 @@ function appSessionValue(uid, expiresAt, identity = {}) {
   const secret = signingSecret();
   if (!secret) return null;
   const payload = Buffer.from(JSON.stringify({
-    version: 2,
+    version: 3,
     uid,
     email: identity.email,
     displayName: identity.displayName,
@@ -142,7 +144,7 @@ function getAppSession(request) {
   if (!safeEqual(signature, expected)) return null;
   try {
     const session = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    if (session.version !== 2
+    if (session.version !== 3
       || typeof session.uid !== "string" || !session.uid
       || !["admin", "user"].includes(session.role)
       || !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= Date.now()) return null;
@@ -250,7 +252,7 @@ async function getApprovedAccess(decoded) {
     return {
       record,
       role: "admin",
-      pinConfigured: record.pinSetDay === indiaDateKey(),
+      pinConfigured: hasCurrentPin(record),
     };
   }
 
@@ -287,7 +289,7 @@ async function getApprovedAccess(decoded) {
   return {
     record,
     role: "user",
-    pinConfigured: record.pinSetDay === indiaDateKey(),
+    pinConfigured: hasCurrentPin(record),
   };
 }
 
@@ -345,6 +347,10 @@ function codeDigest(kind, uid, code, dayKey = "") {
   return createHmac("sha256", secret)
     .update(`${kind}:${uid}:${dayKey}:${code}`)
     .digest("hex");
+}
+
+function generateLoginCode() {
+  return String(randomInt(0, 10_000)).padStart(4, "0");
 }
 
 function twilioConfigured() {
@@ -759,6 +765,24 @@ async function serveApi(request, response, url) {
       .every((key) => typeof firebaseConfig[key] === "string" && firebaseConfig[key].length > 0);
     return sendJson(response, 200, { firebaseConfig: ready ? firebaseConfig : null });
   }
+  if (url.pathname === "/api/auth/pin/status" && request.method === "POST") {
+    const notReady = appNotReadyReason();
+    if (notReady) return sendJson(response, 503, { error: notReady });
+    if (!checkLoginThrottle(request, response)) return;
+    const body = await readJsonBody(request);
+    let decoded;
+    try {
+      decoded = await verifyFirebaseIdToken(body.idToken);
+    } catch (error) {
+      if (error.status === 401) {
+        recordLoginFailure(request);
+        return sendJson(response, 401, { error: error.message });
+      }
+      throw error;
+    }
+    const access = await getApprovedAccess(decoded);
+    return sendJson(response, 200, { pinConfigured: access.pinConfigured });
+  }
   if (url.pathname === "/api/auth/session" && request.method === "POST") {
     const notReady = appNotReadyReason();
     if (notReady) return sendJson(response, 503, { error: notReady });
@@ -779,8 +803,32 @@ async function serveApi(request, response, url) {
       return sendJson(response, 401, { error: "The sign-in token is incomplete or expired." });
     }
     const access = await getApprovedAccess(decoded);
+    const pin = typeof body.pin === "string" ? body.pin : "";
+    if (!/^\d{6}$/.test(pin)) {
+      recordLoginFailure(request);
+      return sendJson(response, 400, { error: "Enter a 6-digit PIN to complete sign-in." });
+    }
+    if (access.pinConfigured) {
+      const candidate = await pinDigest(pin, access.record.pinSalt);
+      if (!safeEqual(candidate, access.record.pinHash)) {
+        recordLoginFailure(request);
+        return sendJson(response, 401, { error: "The PIN is incorrect." });
+      }
+    } else {
+      if (body.setupPin !== true) {
+        return sendJson(response, 409, { error: "Create today's PIN to complete sign-in." });
+      }
+      const salt = randomBytes(16).toString("base64url");
+      const hash = await pinDigest(pin, salt);
+      await accessRef(decoded.uid).set({
+        pinSalt: salt,
+        pinHash: hash,
+        pinSetDay: indiaDateKey(),
+        updatedAtMs: Date.now(),
+      }, { merge: true });
+    }
     loginAttempts.delete(clientIp(request));
-    const identity = clientIdentity(decoded, access);
+    const identity = clientIdentity(decoded, { ...access, pinConfigured: true });
     const expiresAt = sessionExpiry(Date.now(), decoded.auth_time, decoded.exp);
     const maxAge = Math.floor((expiresAt - Date.now()) / 1000);
     if (maxAge <= 0) return sendJson(response, 401, { error: "The sign-in token has expired. Sign in again." });
@@ -943,7 +991,7 @@ async function serveApi(request, response, url) {
     if (!account) return sendJson(response, 200, { requested: true, message: "If this number is approved, a login code will be sent." });
     const now = Date.now();
     const ref = firestore().collection("loginChallenges").doc(account.firebaseUser.uid);
-    const code = String(randomInt(100_000, 1_000_000));
+    const code = generateLoginCode();
     const nonce = randomUUID();
     const issuance = await firestore().runTransaction(async (transaction) => {
       const previous = await transaction.get(ref);
@@ -997,9 +1045,9 @@ async function serveApi(request, response, url) {
     const body = await readJsonBody(request);
     const phoneNumber = normalizePhoneNumber(body.phoneNumber);
     const code = typeof body.code === "string" ? body.code.trim() : "";
-    if (!phoneNumber || !/^\d{6}$/.test(code)) {
+    if (!phoneNumber || !isFourDigitLoginCode(code)) {
       recordLoginFailure(request);
-      return sendJson(response, 400, { error: "Enter a valid mobile number and 6-digit code." });
+      return sendJson(response, 400, { error: "Enter a valid mobile number and 4-digit code." });
     }
     const account = await findApprovedPhoneAccount(phoneNumber);
     if (!account) {
@@ -1028,50 +1076,9 @@ async function serveApi(request, response, url) {
     return sendJson(response, 200, { customToken: await firebaseAuth().createCustomToken(account.firebaseUser.uid) });
   }
   if (url.pathname === "/api/auth/pin/login" && request.method === "POST") {
-    const notReady = appNotReadyReason();
-    if (notReady) return sendJson(response, 503, { error: notReady });
-    if (!checkLoginThrottle(request, response)) return;
-    const body = await readJsonBody(request);
-    const identifier = typeof body.identifier === "string" ? body.identifier.trim() : "";
-    const pin = typeof body.pin === "string" ? body.pin : "";
-    const phoneNumber = normalizePhoneNumber(identifier);
-    if ((!phoneNumber && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier))
-      || !/^\d{6}$/.test(pin)) {
-      recordLoginFailure(request);
-      return sendJson(response, 400, { error: "Enter a valid mobile number or email and 6-digit PIN." });
-    }
-    let account;
-    if (phoneNumber) {
-      account = await findApprovedPhoneAccount(phoneNumber);
-    } else {
-      let firebaseUser;
-      try {
-        firebaseUser = await firebaseAuth().getUserByEmail(identifier.toLowerCase());
-      } catch (error) {
-        if (error.code !== "auth/user-not-found") throw error;
-      }
-      if (firebaseUser) {
-        const snapshot = await accessRef(firebaseUser.uid).get();
-        if (snapshot.exists && snapshot.get("status") === "approved") {
-          account = { firebaseUser, record: snapshot.data() };
-        } else if (identifier.toLowerCase() === ADMIN_EMAIL && firebaseUser.emailVerified) {
-          account = { firebaseUser, record: { status: "approved", role: "admin" } };
-        }
-      }
-    }
-    if (!account || account.record.pinSetDay !== indiaDateKey()
-      || typeof account.record.pinSalt !== "string"
-      || typeof account.record.pinHash !== "string") {
-      recordLoginFailure(request);
-      return sendJson(response, 401, { error: "PIN sign-in is unavailable. Request a login code or use Google." });
-    }
-    const candidate = await pinDigest(pin, account.record.pinSalt);
-    if (!safeEqual(candidate, account.record.pinHash)) {
-      recordLoginFailure(request);
-      return sendJson(response, 401, { error: "The mobile number or PIN is incorrect." });
-    }
-    loginAttempts.delete(clientIp(request));
-    return sendJson(response, 200, { customToken: await firebaseAuth().createCustomToken(account.firebaseUser.uid) });
+    return sendJson(response, 410, {
+      error: "PIN is required after signing in with Google or a 4-digit token. Start with one of those methods.",
+    });
   }
   if (url.pathname === "/api/auth/pin" && request.method === "POST") {
     if (!hasAppAccess(request, response)) return;
@@ -1148,7 +1155,7 @@ async function serveApi(request, response, url) {
         alreadyIssued += 1;
         continue;
       }
-      const code = String(randomInt(100_000, 1_000_000));
+      const code = generateLoginCode();
       try {
         await sendSms(phoneNumber, `PulseOptimus Prime daily login code for ${dayKey}: ${code}. Expires at midnight IST. Do not share it.`);
         await ref.set({

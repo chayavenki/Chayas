@@ -17,6 +17,16 @@ export function isAdminIdentity(identity) {
   return emailMatches || identity?.phone_number === ADMIN_PHONE;
 }
 
+export function isFourDigitLoginCode(value) {
+  return typeof value === "string" && /^\d{4}$/.test(value);
+}
+
+export function hasCurrentPin(record, dayKey = indiaDateKey()) {
+  return record?.pinSetDay === dayKey
+    && typeof record.pinSalt === "string"
+    && typeof record.pinHash === "string";
+}
+
 export function indiaDateKey(now = Date.now()) {
   const indiaTime = new Date(now + 330 * 60 * 1000);
   const year = indiaTime.getUTCFullYear();

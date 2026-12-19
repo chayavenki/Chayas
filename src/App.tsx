@@ -159,18 +159,19 @@ function App() {
   const [statusLoading, setStatusLoading] = useState(true);
   const [loginError, setLoginError] = useState("");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [authStage, setAuthStage] = useState<"token" | "request-token" | "pin">("token");
   const [authBusy, setAuthBusy] = useState(false);
   const [authNotice, setAuthNotice] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [loginPhoneNumber, setLoginPhoneNumber] = useState("");
-  const [pinIdentifier, setPinIdentifier] = useState("");
   const [registrationName, setRegistrationName] = useState("");
   const [registrationEmail, setRegistrationEmail] = useState("");
   const [emailVerificationCode, setEmailVerificationCode] = useState("");
   const [emailVerificationPending, setEmailVerificationPending] = useState(false);
   const [loginCode, setLoginCode] = useState("");
   const [pinValue, setPinValue] = useState("");
-  const [loginCodeRequested, setLoginCodeRequested] = useState(false);
+  const [pinConfirmation, setPinConfirmation] = useState("");
+  const [pinSetupRequired, setPinSetupRequired] = useState(false);
   const [verificationCode, setVerificationCode] = useState("");
   const [phoneConfirmation, setPhoneConfirmation] = useState<ConfirmationResult | null>(null);
   const [pageError, setPageError] = useState("");
@@ -218,6 +219,8 @@ function App() {
   const agentAnalysesRef = useRef(new Map<string, AgentAnalysis>());
   const accountUidRef = useRef("");
   const registrationFlowRef = useRef(false);
+  const pendingPrimaryAuthRef = useRef(false);
+  const pinAuthUidRef = useRef("");
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const [agentAnalysis, setAgentAnalysis] = useState<AgentAnalysis | null>(null);
   const timeframeRef = useRef(timeframe);
@@ -386,8 +389,10 @@ function App() {
       const current = await api<AppStatus>("/api/status");
       setStatus(current);
       setPageError("");
+      return current;
     } catch (error) {
       setPageError(error instanceof Error ? error.message : "Could not load server status.");
+      return null;
     } finally {
       setStatusLoading(false);
     }
@@ -425,29 +430,55 @@ function App() {
       setLoginError("");
       try {
         if (!user) {
+          pendingPrimaryAuthRef.current = false;
+          pinAuthUidRef.current = "";
           if (accountUidRef.current) {
             await flushModelCheckpoints();
             accountUidRef.current = "";
             clearAccountState();
           }
           await api("/api/logout", { method: "POST" });
+          await refreshStatus();
+        } else if (pendingPrimaryAuthRef.current) {
+          pendingPrimaryAuthRef.current = false;
+          pinAuthUidRef.current = user.uid;
+          const result = await api<{ pinConfigured: boolean }>("/api/auth/pin/status", {
+            method: "POST",
+            body: JSON.stringify({ idToken: await user.getIdToken() }),
+          });
+          setAuthMode("signin");
+          setAuthStage("pin");
+          setPinSetupRequired(!result.pinConfigured);
+          setPinValue("");
+          setPinConfirmation("");
+          setStatus({ appReady: true, authenticated: false });
+        } else if (pinAuthUidRef.current === user.uid) {
+          return;
         } else {
-          const previousUid = accountUidRef.current || status?.user?.uid || "";
-          if (previousUid && previousUid !== user.uid) {
-            await flushModelCheckpoints();
-            clearAccountState();
+          const current = await refreshStatus();
+          if (current?.authenticated && current.user?.uid === user.uid) {
+            accountUidRef.current = user.uid;
+          } else {
+            pendingPrimaryAuthRef.current = false;
+            pinAuthUidRef.current = "";
+            if (accountUidRef.current) {
+              await flushModelCheckpoints();
+              accountUidRef.current = "";
+              clearAccountState();
+            }
+            await signOut(firebaseAuth);
           }
-          accountUidRef.current = user.uid;
-          const idToken = await user.getIdToken();
-          await api("/api/auth/session", { method: "POST", body: JSON.stringify({ idToken }) });
         }
-        await refreshStatus();
       } catch (error) {
         const message = error instanceof Error ? error.message : "Could not synchronize the account session.";
         if (!registrationFlowRef.current && firebaseAuth.currentUser) {
+          pendingPrimaryAuthRef.current = false;
+          pinAuthUidRef.current = "";
           accountUidRef.current = "";
           clearAccountState();
           await signOut(firebaseAuth).catch(() => undefined);
+          await api("/api/logout", { method: "POST" }).catch(() => undefined);
+          setAuthStage("token");
         }
         setLoginError("");
         setAuthNotice(message);
@@ -456,7 +487,7 @@ function App() {
       }
     });
     return unsubscribe;
-  }, [clearAccountState, firebaseAuth, flushModelCheckpoints, refreshStatus, status?.user?.uid]);
+  }, [clearAccountState, firebaseAuth, flushModelCheckpoints, refreshStatus]);
 
   useEffect(() => {
     const expiresAt = status?.authenticated ? status.user?.expiresAt : undefined;
@@ -464,20 +495,19 @@ function App() {
     const timer = window.setTimeout(() => {
       void (async () => {
         await api("/api/logout", { method: "POST" }).catch(() => undefined);
+        pendingPrimaryAuthRef.current = false;
+        pinAuthUidRef.current = "";
         accountUidRef.current = "";
         clearAccountState();
         if (firebaseAuth) await signOut(firebaseAuth);
         setLoginError("");
-        setAuthNotice("Your one-hour or midnight IST session expired. Sign in again or use your PIN before midnight.");
+        setAuthStage("token");
+        setAuthNotice("Your session expired. Sign in with Google or a 4-digit token, then enter your PIN.");
         setStatus({ appReady: true, authenticated: false });
       })();
     }, Math.max(0, expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [clearAccountState, firebaseAuth, status?.authenticated, status?.user?.expiresAt]);
-
-  useEffect(() => {
-    if (status?.authenticated && status.user?.pinConfigured === false) setPage("home");
-  }, [status?.authenticated, status?.user?.pinConfigured]);
 
   useEffect(() => {
     timeframeRef.current = timeframe;
@@ -827,9 +857,12 @@ function App() {
 
   function switchToSignIn() {
     setAuthMode("signin");
+    setAuthStage("token");
     setPhoneConfirmation(null);
     setEmailVerificationPending(false);
     registrationFlowRef.current = false;
+    pendingPrimaryAuthRef.current = false;
+    pinAuthUidRef.current = "";
     setLoginError("");
     if (firebaseAuth?.currentUser) void signOut(firebaseAuth);
   }
@@ -840,11 +873,13 @@ function App() {
       return;
     }
     setAuthBusy(true);
+    pendingPrimaryAuthRef.current = true;
     setLoginError("");
     setAuthNotice("");
     try {
       await signInWithPopup(firebaseAuth, new GoogleAuthProvider());
     } catch (error) {
+      pendingPrimaryAuthRef.current = false;
       setLoginError(authErrorMessage(error));
     } finally {
       setAuthBusy(false);
@@ -1034,7 +1069,8 @@ function App() {
         body: JSON.stringify({ phoneNumber: phone.number }),
       });
       setLoginPhoneNumber(phone.number);
-      setLoginCodeRequested(true);
+      setAuthStage("token");
+      setLoginCode("");
       setAuthNotice(result.message);
     } catch (error) {
       setLoginError(authErrorMessage(error));
@@ -1047,8 +1083,13 @@ function App() {
     event.preventDefault();
     if (!firebaseAuth) return;
     const phone = parseEnteredPhone(loginPhoneNumber);
-    if (!phone || !/^\d{6}$/.test(loginCode.trim())) {
-      setLoginError("Enter a valid mobile number and the 6-digit code.");
+    if (!phone) {
+      setAuthStage("request-token");
+      setLoginError("Request a token first to verify your mobile number.");
+      return;
+    }
+    if (!/^\d{4}$/.test(loginCode.trim())) {
+      setLoginError("Enter the 4-digit OTP or token.");
       return;
     }
     setAuthBusy(true);
@@ -1059,9 +1100,50 @@ function App() {
         method: "POST",
         body: JSON.stringify({ phoneNumber: phone.number, code: loginCode.trim() }),
       });
+      pendingPrimaryAuthRef.current = true;
       await signInWithCustomToken(firebaseAuth, result.customToken);
       setLoginCode("");
-      setLoginCodeRequested(false);
+    } catch (error) {
+      pendingPrimaryAuthRef.current = false;
+      setLoginError(authErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function completePinAuthentication(event: React.FormEvent) {
+    event.preventDefault();
+    const user = firebaseAuth?.currentUser;
+    if (!user) {
+      setAuthStage("token");
+      setLoginError("Your sign-in expired. Start again with Google or a 4-digit token.");
+      return;
+    }
+    if (!/^\d{6}$/.test(pinValue) || (pinSetupRequired && pinValue !== pinConfirmation)) {
+      setLoginError(pinSetupRequired
+        ? "Enter the same 6-digit PIN in both fields."
+        : "Enter your 6-digit PIN.");
+      return;
+    }
+    setAuthBusy(true);
+    setLoginError("");
+    setAuthNotice("");
+    try {
+      await api("/api/auth/session", {
+        method: "POST",
+        body: JSON.stringify({
+          idToken: await user.getIdToken(),
+          pin: pinValue,
+          setupPin: pinSetupRequired,
+        }),
+      });
+      pinAuthUidRef.current = "";
+      accountUidRef.current = user.uid;
+      setPinValue("");
+      setPinConfirmation("");
+      setPinSetupRequired(false);
+      setAuthStage("token");
+      await refreshStatus();
     } catch (error) {
       setLoginError(authErrorMessage(error));
     } finally {
@@ -1069,31 +1151,14 @@ function App() {
     }
   }
 
-  async function signInWithPin(event: React.FormEvent) {
-    event.preventDefault();
-    if (!firebaseAuth) return;
-    const phone = parseEnteredPhone(pinIdentifier);
-    const email = pinIdentifier.trim().toLowerCase();
-    const identifier = phone?.number ?? (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : "");
-    if (!identifier || !/^\d{6}$/.test(pinValue)) {
-      setLoginError("Enter a valid mobile number or email and a 6-digit PIN.");
-      return;
-    }
-    setAuthBusy(true);
+  function restartPrimarySignIn() {
+    pendingPrimaryAuthRef.current = false;
+    pinAuthUidRef.current = "";
+    setPinValue("");
+    setPinConfirmation("");
+    setAuthStage("token");
     setLoginError("");
-    setAuthNotice("");
-    try {
-      const result = await api<{ customToken: string }>("/api/auth/pin/login", {
-        method: "POST",
-        body: JSON.stringify({ identifier, pin: pinValue }),
-      });
-      await signInWithCustomToken(firebaseAuth, result.customToken);
-      setPinValue("");
-    } catch (error) {
-      setLoginError(authErrorMessage(error));
-    } finally {
-      setAuthBusy(false);
-    }
+    if (firebaseAuth?.currentUser) void signOut(firebaseAuth);
   }
 
   async function logout() {
@@ -1108,6 +1173,8 @@ function App() {
       for (const timer of modelSaveTimersRef.current.values()) window.clearTimeout(timer);
       modelSaveTimersRef.current.clear();
       accountUidRef.current = "";
+      pendingPrimaryAuthRef.current = false;
+      pinAuthUidRef.current = "";
       await api("/api/logout", { method: "POST" });
       if (firebaseAuth) await signOut(firebaseAuth);
       clearAccountState();
@@ -1156,26 +1223,52 @@ function App() {
     return <GatePage title="Workspace setup required" detail={status?.error ?? pageError ?? "Configure the server environment before continuing."} />;
   }
   if (!status.authenticated) {
+    const pinStage = authStage === "pin";
+    const tokenRequestStage = authStage === "request-token";
     return (
       <div className="auth-page">
         <section className="auth-card">
           <div className="brand auth-brand"><div className="brand-mark">P</div><div><strong>PulseOptimus</strong><small>PRIME · INDIA MARKETS</small></div></div>
-          <div className="auth-mode" role="tablist" aria-label="Account action">
+          {!pinStage && !tokenRequestStage && <div className="auth-mode" role="tablist" aria-label="Account action">
             <button type="button" role="tab" aria-selected={authMode === "signin"} className={authMode === "signin" ? "active" : ""} onClick={switchToSignIn}>Sign in</button>
-            <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => { setAuthMode("signup"); setLoginError(""); }}>Register</button>
-          </div>
-          <h1>{emailVerificationPending ? "Verify your email" : phoneConfirmation ? "Verify your phone" : authMode === "signup" ? "Create your account" : "Welcome back"}</h1>
+            <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => { setAuthMode("signup"); setAuthStage("token"); setLoginError(""); }}>Register</button>
+          </div>}
+          <h1>{pinStage
+            ? pinSetupRequired ? "Set today's PIN" : "Verify your PIN"
+            : tokenRequestStage ? "Request a login token"
+              : emailVerificationPending ? "Verify your email"
+                : phoneConfirmation ? "Verify your phone"
+                  : authMode === "signup" ? "Create your account" : "Enter OTP/Token"}</h1>
           <p>{emailVerificationPending
             ? `Enter the 6-digit code sent to ${registrationEmail}. Registration remains pending until an administrator approves it.`
             : phoneConfirmation
               ? `Enter the SMS verification code sent to ${phoneNumber}.`
-              : authMode === "signup"
-                ? "Verify your mobile number to request access. Email is optional; when supplied, it must also be verified."
-                : "Sign in with an approved Google account, a daily/requested mobile token, or your PIN before midnight IST."}</p>
+              : pinStage
+                ? pinSetupRequired
+                  ? "Your Google or token sign-in is verified. Create a 6-digit PIN to finish signing in."
+                  : "Your Google or token sign-in is verified. Enter your 6-digit PIN to continue."
+                : tokenRequestStage
+                  ? "Enter your mobile number and we will send a 4-digit login token."
+                  : authMode === "signup"
+                    ? "Verify your mobile number to request access. Email is optional; when supplied, it must also be verified."
+                    : "Enter your 4-digit SMS token or today's token. Google sign-in is also available."}</p>
           {!firebaseAuth && <div className="auth-error" role="alert">{pageError || "Firebase authentication configuration is missing or still loading. Configure the Firebase environment values and refresh."}</div>}
           {loginError && <div className="auth-error" role="alert">{loginError}</div>}
           {authNotice && <div className="auth-success" role="status">{authNotice}</div>}
-          {emailVerificationPending ? (
+          {pinStage ? (
+            <>
+              <form onSubmit={(event) => void completePinAuthentication(event)}>
+                <label>{pinSetupRequired ? "Create 6-digit PIN" : "6-digit PIN"}
+                  <input type="password" inputMode="numeric" autoComplete={pinSetupRequired ? "new-password" : "current-password"} value={pinValue} onChange={(event) => setPinValue(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
+                </label>
+                {pinSetupRequired && <label>Confirm PIN
+                  <input type="password" inputMode="numeric" autoComplete="new-password" value={pinConfirmation} onChange={(event) => setPinConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
+                </label>}
+                <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : pinSetupRequired ? "Set PIN and continue" : "Verify PIN and continue"}</button>
+              </form>
+              <button className="auth-link" type="button" onClick={restartPrimarySignIn} disabled={authBusy}>Use a different sign-in method</button>
+            </>
+          ) : emailVerificationPending ? (
             <form onSubmit={(event) => void verifyRegistrationEmail(event)}>
               <label>Email verification code<input inputMode="numeric" autoComplete="one-time-code" value={emailVerificationCode} onChange={(event) => setEmailVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} /></label>
               <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : "Verify email and register"}</button>
@@ -1198,24 +1291,27 @@ function App() {
               <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Sending code…" : "Send SMS verification code"}</button>
               <small className="auth-footnote">Enter digits for Indian numbers, or include +country code for other regions. New accounts require admin approval after OTP verification.</small>
             </form>
+          ) : tokenRequestStage ? (
+            <form onSubmit={(event) => void requestLoginCode(event)}>
+              <label>Mobile number<input type="tel" autoComplete="tel" inputMode="tel" placeholder="+919876543210" value={loginPhoneNumber} onChange={(event) => setLoginPhoneNumber(sanitizePhoneInput(event.target.value))} required /></label>
+              <small className="phone-region">{detectedPhoneRegion(loginPhoneNumber)}</small>
+              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Sending…" : "Send"}</button>
+              <button className="auth-link" type="button" onClick={() => { setAuthStage("token"); setLoginError(""); }}>Back to sign in</button>
+            </form>
           ) : (
             <>
-              <button className="google-button" type="button" onClick={() => void signInWithGoogle()} disabled={authBusy || !firebaseAuth}><span aria-hidden="true">G</span>{authBusy ? "Connecting…" : "Continue with Google"}</button>
-              <div className="auth-divider"><span>or use a mobile token</span></div>
-              <label>Mobile number<input type="tel" autoComplete="tel" inputMode="tel" placeholder="+919876543210" value={loginPhoneNumber} onChange={(event) => { setLoginPhoneNumber(sanitizePhoneInput(event.target.value)); setLoginCodeRequested(false); }} /></label>
-              <small className="phone-region">{detectedPhoneRegion(loginPhoneNumber)}</small>
-              <button className="primary-button full-button" type="button" onClick={() => void requestLoginCode()} disabled={authBusy || !firebaseAuth}>{authBusy ? "Sending…" : loginCodeRequested ? "Resend token" : "Request login token"}</button>
+              <form className="google-signin-form" onSubmit={(event) => { event.preventDefault(); void signInWithGoogle(); }}>
+                <button className="google-button" type="submit" disabled={authBusy || !firebaseAuth}><span aria-hidden="true">G</span>{authBusy ? "Connecting…" : "Continue with Google"}</button>
+              </form>
+              <div className="auth-divider"><span>or enter a mobile token</span></div>
               <form onSubmit={(event) => void signInWithCode(event)}>
-                <label>Daily or SMS token<input inputMode="numeric" autoComplete="one-time-code" value={loginCode} onChange={(event) => setLoginCode(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} /></label>
-                <button className="secondary-button full-button auth-submit" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Signing in…" : "Sign in with token"}</button>
+                <label>Enter 4-digit OTP/Token<input inputMode="numeric" autoComplete="one-time-code" value={loginCode} onChange={(event) => setLoginCode(event.target.value.replace(/\D/g, "").slice(0, 4))} required minLength={4} maxLength={4} /></label>
+                <div className="auth-actions">
+                  <button className="secondary-button full-button" type="button" onClick={() => { setAuthStage("request-token"); setLoginError(""); setAuthNotice(""); }} disabled={authBusy || !firebaseAuth}>Request Token</button>
+                  <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : "Login"}</button>
+                </div>
               </form>
-              <div className="auth-divider"><span>or use your PIN</span></div>
-              <form onSubmit={(event) => void signInWithPin(event)}>
-                <label>Mobile number or email<input autoComplete="username" value={pinIdentifier} onChange={(event) => setPinIdentifier(event.target.value)} /></label>
-                <label>6-digit PIN<input type="password" inputMode="numeric" autoComplete="off" value={pinValue} onChange={(event) => setPinValue(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} /></label>
-                <button className="secondary-button full-button auth-submit" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Signing in…" : "Sign in with PIN"}</button>
-              </form>
-              <small className="auth-footnote">PIN sign-in is available only on the day it was set. All sessions expire after one hour or at midnight IST, whichever comes first.</small>
+              <small className="auth-footnote">A 6-digit PIN is required after Google or token sign-in. Requested tokens expire in 10 minutes; daily tokens expire at midnight IST.</small>
             </>
           )}
           <div id="phone-recaptcha" />
@@ -1515,14 +1611,14 @@ function PinSetupPanel({ configured, onSaved }: { configured: boolean; onSaved: 
   }
 
   return <section className="panel security-panel">
-    <div className="panel-head"><div><h3>Daily sign-in PIN</h3><span className="panel-subtitle">A 6-digit PIN lets you return after closing the app or the one-hour session timeout.</span></div><span className={configured ? "paper-pill" : "tag-neutral"}>{configured ? "SET FOR TODAY" : "NOT SET"}</span></div>
+    <div className="panel-head"><div><h3>Daily sign-in PIN</h3><span className="panel-subtitle">A 6-digit PIN is required after every Google or 4-digit token sign-in.</span></div><span className={configured ? "paper-pill" : "tag-neutral"}>{configured ? "SET FOR TODAY" : "NOT SET"}</span></div>
     <form className="pin-form" onSubmit={(event) => void savePin(event)}>
       <label>New PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
       <label>Confirm PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
       <button className="secondary-button" type="submit" disabled={busy}>{busy ? "Saving…" : configured ? "Change PIN" : "Set PIN"}</button>
     </form>
     {error && <div className="auth-error" role="alert">{error}</div>}
-    {saved && <small className="auth-footnote">PIN saved. It will stop working at midnight IST; use a login token or Google sign-in after that.</small>}
+    {saved && <small className="auth-footnote">PIN saved for today. After midnight IST, sign in with Google or a 4-digit token and set today's PIN.</small>}
   </section>;
 }
 
