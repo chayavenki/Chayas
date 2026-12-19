@@ -101,6 +101,29 @@ button{color:inherit;cursor:pointer}
 .auth-divider:before,.auth-divider:after{content:"";height:1px;flex:1;background:#263544}
 .auth-link{display:block;margin:11px auto 0;border:0;background:transparent;color:#9ab7eb;font-size:9px}
 .auth-footnote{display:block;margin-top:17px;color:#718096;font-size:8px;line-height:1.5}
+.auth-success{padding:10px 12px;border:1px solid #344961;border-radius:5px;background:#162130;color:#adc4e7;font-size:10px;line-height:1.5;margin:12px 0}
+.auth-card form{display:grid;gap:12px}
+.auth-card form label{display:grid;gap:7px;color:#aab6c5;font-size:10px}
+.auth-card .auth-submit{justify-content:center;margin-top:3px}
+.phone-region{display:block;margin-top:-5px;color:#8493a6;font-size:9px}
+.security-panel,.admin-panel{margin:14px 0;padding:16px}
+.pin-form{display:grid;grid-template-columns:1fr 1fr auto;align-items:end;gap:10px;margin-top:14px}
+.pin-form label{display:grid;gap:6px;color:#aab6c5;font-size:9px}
+.pin-form input{height:32px;min-width:0;border:1px solid #2b3948;border-radius:4px;background:#0e151e;padding:0 9px;color:#e1e8f0;outline:none}
+.pin-form input:focus{border-color:#6e8fbe}
+.pin-form .secondary-button{height:32px;white-space:nowrap}
+.admin-alert{padding:5px 8px;border:1px solid #59462a;border-radius:4px;background:#282116;color:#e7c576;font:8px "DM Mono",monospace}
+.admin-registrations{display:grid;margin-top:10px}
+.admin-registration{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(100px,.8fr) auto;align-items:center;gap:12px;padding:12px 4px;border-top:1px solid #202b37}
+.admin-registration>div:first-child{min-width:0}
+.admin-registration b,.admin-registration small{display:block}
+.admin-registration b{color:#dce4ef;font-size:10px}
+.admin-registration small{margin-top:4px;color:#8290a2;font-size:8px;overflow-wrap:anywhere}
+.admin-actions{display:flex;align-items:center;gap:8px}
+.admin-actions .secondary-button{font-size:9px;padding:6px 9px}
+.admin-actions button:disabled{opacity:.45;cursor:not-allowed}
+.admin-deny{border:0;background:transparent;color:#e88f96;font-size:9px;padding:7px}
+@media(max-width:650px){.pin-form{grid-template-columns:1fr 1fr}.pin-form .secondary-button{grid-column:1/-1}.admin-registration{grid-template-columns:1fr;gap:8px}.admin-actions{justify-content:flex-start}}
 .agent-panel{margin:0 0 12px;padding:10px;border:1px solid #253342;border-radius:5px;background:#0e151e}
 .agent-panel-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
 .agent-panel-heading>b{font-size:9px;color:#d4deea}

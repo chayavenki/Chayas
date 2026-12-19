@@ -3,12 +3,15 @@ import {
   GoogleAuthProvider,
   RecaptchaVerifier,
   onIdTokenChanged,
+  signInWithCustomToken,
   signInWithPhoneNumber,
   signInWithPopup,
   signOut,
+  updateProfile,
   type Auth,
   type ConfirmationResult,
 } from "firebase/auth";
+import { parsePhoneNumberFromString } from "libphonenumber-js";
 import {
   fmtCompact,
   fmtPrice,
@@ -55,7 +58,15 @@ type Profile = {
 type AppStatus = {
   appReady: boolean;
   authenticated: boolean;
-  user?: { uid: string; email?: string | null; displayName?: string | null };
+  user?: {
+    uid: string;
+    email?: string | null;
+    displayName?: string | null;
+    role?: "admin" | "user";
+    phoneNumber?: string | null;
+    pinConfigured?: boolean;
+    expiresAt?: number;
+  };
   upstoxConnected?: boolean;
   profile?: Profile;
   error?: string;
@@ -121,6 +132,26 @@ function authErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Authentication failed. Try again.";
 }
 
+function sanitizePhoneInput(value: string) {
+  const compact = value.trim().replace(/[^\d+]/g, "");
+  return compact.startsWith("00") ? `+${compact.slice(2)}` : compact;
+}
+
+function parseEnteredPhone(value: string) {
+  const input = sanitizePhoneInput(value);
+  const parsed = parsePhoneNumberFromString(input, input.startsWith("+") ? undefined : "IN");
+  return parsed?.isValid() ? parsed : null;
+}
+
+function detectedPhoneRegion(value: string) {
+  const parsed = parseEnteredPhone(value);
+  if (!parsed) return value.trim() ? "Enter a valid number; use + and a country code outside India." : "India is assumed for numbers without a country code.";
+  const region = parsed.country
+    ? new Intl.DisplayNames(["en"], { type: "region" }).of(parsed.country) ?? parsed.country
+    : "International";
+  return `Detected region: ${region} (+${parsed.countryCallingCode})`;
+}
+
 function App() {
   const [page, setPage] = useState<Page>("equity");
   const [firebaseAuth, setFirebaseAuth] = useState<Auth | null>(null);
@@ -129,7 +160,17 @@ function App() {
   const [loginError, setLoginError] = useState("");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const [authBusy, setAuthBusy] = useState(false);
+  const [authNotice, setAuthNotice] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
+  const [loginPhoneNumber, setLoginPhoneNumber] = useState("");
+  const [pinIdentifier, setPinIdentifier] = useState("");
+  const [registrationName, setRegistrationName] = useState("");
+  const [registrationEmail, setRegistrationEmail] = useState("");
+  const [emailVerificationCode, setEmailVerificationCode] = useState("");
+  const [emailVerificationPending, setEmailVerificationPending] = useState(false);
+  const [loginCode, setLoginCode] = useState("");
+  const [pinValue, setPinValue] = useState("");
+  const [loginCodeRequested, setLoginCodeRequested] = useState(false);
   const [verificationCode, setVerificationCode] = useState("");
   const [phoneConfirmation, setPhoneConfirmation] = useState<ConfirmationResult | null>(null);
   const [pageError, setPageError] = useState("");
@@ -176,6 +217,7 @@ function App() {
   const modelStorageStatusRef = useRef(new Map<string, "loading" | "ready" | "unavailable">());
   const agentAnalysesRef = useRef(new Map<string, AgentAnalysis>());
   const accountUidRef = useRef("");
+  const registrationFlowRef = useRef(false);
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const [agentAnalysis, setAgentAnalysis] = useState<AgentAnalysis | null>(null);
   const timeframeRef = useRef(timeframe);
@@ -378,6 +420,7 @@ function App() {
   useEffect(() => {
     if (!firebaseAuth) return;
     const unsubscribe = onIdTokenChanged(firebaseAuth, async (user) => {
+      if (registrationFlowRef.current && user) return;
       setAuthBusy(true);
       setLoginError("");
       try {
@@ -400,13 +443,41 @@ function App() {
         }
         await refreshStatus();
       } catch (error) {
-        setLoginError(error instanceof Error ? error.message : "Could not synchronize the account session.");
+        const message = error instanceof Error ? error.message : "Could not synchronize the account session.";
+        if (!registrationFlowRef.current && firebaseAuth.currentUser) {
+          accountUidRef.current = "";
+          clearAccountState();
+          await signOut(firebaseAuth).catch(() => undefined);
+        }
+        setLoginError("");
+        setAuthNotice(message);
       } finally {
         setAuthBusy(false);
       }
     });
     return unsubscribe;
   }, [clearAccountState, firebaseAuth, flushModelCheckpoints, refreshStatus, status?.user?.uid]);
+
+  useEffect(() => {
+    const expiresAt = status?.authenticated ? status.user?.expiresAt : undefined;
+    if (!expiresAt) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        await api("/api/logout", { method: "POST" }).catch(() => undefined);
+        accountUidRef.current = "";
+        clearAccountState();
+        if (firebaseAuth) await signOut(firebaseAuth);
+        setLoginError("");
+        setAuthNotice("Your one-hour or midnight IST session expired. Sign in again or use your PIN before midnight.");
+        setStatus({ appReady: true, authenticated: false });
+      })();
+    }, Math.max(0, expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [clearAccountState, firebaseAuth, status?.authenticated, status?.user?.expiresAt]);
+
+  useEffect(() => {
+    if (status?.authenticated && status.user?.pinConfigured === false) setPage("home");
+  }, [status?.authenticated, status?.user?.pinConfigured]);
 
   useEffect(() => {
     timeframeRef.current = timeframe;
@@ -754,6 +825,15 @@ function App() {
     setSearch("");
   }
 
+  function switchToSignIn() {
+    setAuthMode("signin");
+    setPhoneConfirmation(null);
+    setEmailVerificationPending(false);
+    registrationFlowRef.current = false;
+    setLoginError("");
+    if (firebaseAuth?.currentUser) void signOut(firebaseAuth);
+  }
+
   async function signInWithGoogle() {
     if (!firebaseAuth) {
       setLoginError("Firebase authentication is not configured for this deployment.");
@@ -761,6 +841,7 @@ function App() {
     }
     setAuthBusy(true);
     setLoginError("");
+    setAuthNotice("");
     try {
       await signInWithPopup(firebaseAuth, new GoogleAuthProvider());
     } catch (error) {
@@ -776,21 +857,31 @@ function App() {
       setLoginError("Firebase authentication is not configured for this deployment.");
       return;
     }
+    if (!registrationName.trim()) {
+      setLoginError("Enter your name before requesting a registration code.");
+      return;
+    }
+    const parsedPhone = parseEnteredPhone(phoneNumber);
+    if (!parsedPhone) {
+      setLoginError("Enter a valid phone number. Use + and a country code for numbers outside India.");
+      return;
+    }
     setAuthBusy(true);
     setLoginError("");
     try {
-      const phone = phoneNumber.trim();
-      if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
-        throw new Error("Enter a valid phone number in international format, such as +919876543210.");
-      }
+      const phone = parsedPhone.number;
+      setPhoneNumber(phone);
+      registrationFlowRef.current = true;
       const verifier = recaptchaVerifierRef.current
         ?? new RecaptchaVerifier(firebaseAuth, "phone-recaptcha", { size: "invisible" });
       recaptchaVerifierRef.current = verifier;
       const confirmation = await signInWithPhoneNumber(firebaseAuth, phone, verifier);
       setPhoneConfirmation(confirmation);
       setVerificationCode("");
+      setEmailVerificationPending(false);
     } catch (error) {
       setLoginError(authErrorMessage(error));
+      registrationFlowRef.current = false;
       recaptchaVerifierRef.current?.clear();
       recaptchaVerifierRef.current = null;
     } finally {
@@ -800,13 +891,204 @@ function App() {
 
   async function confirmPhoneCode(event: React.FormEvent) {
     event.preventDefault();
-    if (!phoneConfirmation) return;
+    if (!phoneConfirmation || !firebaseAuth) return;
+    setAuthBusy(true);
+    setLoginError("");
+    let phoneVerified = false;
+    try {
+      const credential = await phoneConfirmation.confirm(verificationCode.trim());
+      phoneVerified = true;
+      setPhoneConfirmation(null);
+      setVerificationCode("");
+      const name = registrationName.trim();
+      await updateProfile(credential.user, { displayName: name });
+      const idToken = await credential.user.getIdToken(true);
+      const result = await api<{ emailVerificationRequired: boolean }>("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          idToken,
+          name,
+          email: registrationEmail.trim(),
+          phoneNumber: parseEnteredPhone(phoneNumber)?.number,
+        }),
+      });
+      if (result.emailVerificationRequired) {
+        setEmailVerificationPending(true);
+        setAuthNotice("SMS verified. Enter the email code to complete registration.");
+      } else {
+        registrationFlowRef.current = false;
+        await signOut(firebaseAuth);
+        setAuthMode("signin");
+        setAuthNotice("Registration submitted. You can sign in after an administrator approves your account.");
+      }
+    } catch (error) {
+      if (phoneVerified && registrationEmail.trim()) setEmailVerificationPending(true);
+      setLoginError(authErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function continueRegistrationWithoutEmail() {
+    const auth = firebaseAuth;
+    const user = auth?.currentUser;
+    if (!auth || !user) {
+      setLoginError("Your registration session expired. Start registration again.");
+      return;
+    }
     setAuthBusy(true);
     setLoginError("");
     try {
-      await phoneConfirmation.confirm(verificationCode.trim());
-      setPhoneConfirmation(null);
-      setVerificationCode("");
+      await api("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          idToken: await user.getIdToken(true),
+          name: registrationName.trim(),
+          email: "",
+          phoneNumber: parseEnteredPhone(phoneNumber)?.number,
+        }),
+      });
+      registrationFlowRef.current = false;
+      setEmailVerificationPending(false);
+      await signOut(auth);
+      setAuthMode("signin");
+      setAuthNotice("Registration submitted without an email. Sign in after administrator approval.");
+    } catch (error) {
+      setLoginError(authErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function resendRegistrationEmailCode() {
+    const auth = firebaseAuth;
+    const user = auth?.currentUser;
+    if (!auth || !user || !registrationEmail.trim()) {
+      setLoginError("A verified phone registration and email address are required.");
+      return;
+    }
+    setAuthBusy(true);
+    setLoginError("");
+    try {
+      await api("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          idToken: await user.getIdToken(true),
+          name: registrationName.trim(),
+          email: registrationEmail.trim(),
+          phoneNumber: parseEnteredPhone(phoneNumber)?.number,
+        }),
+      });
+      setAuthNotice("A new email verification code was sent.");
+    } catch (error) {
+      setLoginError(authErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function verifyRegistrationEmail(event: React.FormEvent) {
+    event.preventDefault();
+    const auth = firebaseAuth;
+    const user = auth?.currentUser;
+    if (!auth || !user) {
+      setLoginError("Your registration session expired. Start registration again.");
+      return;
+    }
+    setAuthBusy(true);
+    setLoginError("");
+    try {
+      await api("/api/auth/register/email-verify", {
+        method: "POST",
+        body: JSON.stringify({
+          idToken: await user.getIdToken(true),
+          code: emailVerificationCode.trim(),
+        }),
+      });
+      registrationFlowRef.current = false;
+      setEmailVerificationPending(false);
+      setEmailVerificationCode("");
+      await signOut(auth);
+      setAuthMode("signin");
+      setAuthNotice("Registration verified and submitted. Sign-in is available after administrator approval.");
+    } catch (error) {
+      setLoginError(authErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function requestLoginCode(event?: React.FormEvent) {
+    event?.preventDefault();
+    const phone = parseEnteredPhone(loginPhoneNumber);
+    if (!phone) {
+      setLoginError("Enter a valid phone number. Use + and a country code for numbers outside India.");
+      return;
+    }
+    setAuthBusy(true);
+    setLoginError("");
+    setAuthNotice("");
+    try {
+      const result = await api<{ message: string }>("/api/auth/token/request", {
+        method: "POST",
+        body: JSON.stringify({ phoneNumber: phone.number }),
+      });
+      setLoginPhoneNumber(phone.number);
+      setLoginCodeRequested(true);
+      setAuthNotice(result.message);
+    } catch (error) {
+      setLoginError(authErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function signInWithCode(event: React.FormEvent) {
+    event.preventDefault();
+    if (!firebaseAuth) return;
+    const phone = parseEnteredPhone(loginPhoneNumber);
+    if (!phone || !/^\d{6}$/.test(loginCode.trim())) {
+      setLoginError("Enter a valid mobile number and the 6-digit code.");
+      return;
+    }
+    setAuthBusy(true);
+    setLoginError("");
+    setAuthNotice("");
+    try {
+      const result = await api<{ customToken: string }>("/api/auth/token/verify", {
+        method: "POST",
+        body: JSON.stringify({ phoneNumber: phone.number, code: loginCode.trim() }),
+      });
+      await signInWithCustomToken(firebaseAuth, result.customToken);
+      setLoginCode("");
+      setLoginCodeRequested(false);
+    } catch (error) {
+      setLoginError(authErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function signInWithPin(event: React.FormEvent) {
+    event.preventDefault();
+    if (!firebaseAuth) return;
+    const phone = parseEnteredPhone(pinIdentifier);
+    const email = pinIdentifier.trim().toLowerCase();
+    const identifier = phone?.number ?? (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : "");
+    if (!identifier || !/^\d{6}$/.test(pinValue)) {
+      setLoginError("Enter a valid mobile number or email and a 6-digit PIN.");
+      return;
+    }
+    setAuthBusy(true);
+    setLoginError("");
+    setAuthNotice("");
+    try {
+      const result = await api<{ customToken: string }>("/api/auth/pin/login", {
+        method: "POST",
+        body: JSON.stringify({ identifier, pin: pinValue }),
+      });
+      await signInWithCustomToken(firebaseAuth, result.customToken);
+      setPinValue("");
     } catch (error) {
       setLoginError(authErrorMessage(error));
     } finally {
@@ -879,33 +1161,65 @@ function App() {
         <section className="auth-card">
           <div className="brand auth-brand"><div className="brand-mark">P</div><div><strong>PulseOptimus</strong><small>PRIME · INDIA MARKETS</small></div></div>
           <div className="auth-mode" role="tablist" aria-label="Account action">
-            <button type="button" role="tab" aria-selected={authMode === "signin"} className={authMode === "signin" ? "active" : ""} onClick={() => setAuthMode("signin")}>Sign in</button>
-            <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => setAuthMode("signup")}>Create account</button>
+            <button type="button" role="tab" aria-selected={authMode === "signin"} className={authMode === "signin" ? "active" : ""} onClick={switchToSignIn}>Sign in</button>
+            <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => { setAuthMode("signup"); setLoginError(""); }}>Register</button>
           </div>
-          <h1>{phoneConfirmation ? "Verify your phone" : authMode === "signup" ? "Create your account" : "Welcome back"}</h1>
-          <p>{phoneConfirmation
-            ? `Enter the SMS verification code sent to ${phoneNumber}.`
-            : "Continue securely with Google or verify your mobile number. New provider sign-ins create an account automatically."}</p>
+          <h1>{emailVerificationPending ? "Verify your email" : phoneConfirmation ? "Verify your phone" : authMode === "signup" ? "Create your account" : "Welcome back"}</h1>
+          <p>{emailVerificationPending
+            ? `Enter the 6-digit code sent to ${registrationEmail}. Registration remains pending until an administrator approves it.`
+            : phoneConfirmation
+              ? `Enter the SMS verification code sent to ${phoneNumber}.`
+              : authMode === "signup"
+                ? "Verify your mobile number to request access. Email is optional; when supplied, it must also be verified."
+                : "Sign in with an approved Google account, a daily/requested mobile token, or your PIN before midnight IST."}</p>
           {!firebaseAuth && <div className="auth-error" role="alert">{pageError || "Firebase authentication configuration is missing or still loading. Configure the Firebase environment values and refresh."}</div>}
           {loginError && <div className="auth-error" role="alert">{loginError}</div>}
-          {phoneConfirmation ? (
+          {authNotice && <div className="auth-success" role="status">{authNotice}</div>}
+          {emailVerificationPending ? (
+            <form onSubmit={(event) => void verifyRegistrationEmail(event)}>
+              <label>Email verification code<input inputMode="numeric" autoComplete="one-time-code" value={emailVerificationCode} onChange={(event) => setEmailVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} /></label>
+              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : "Verify email and register"}</button>
+              <button className="auth-link" type="button" onClick={() => void resendRegistrationEmailCode()} disabled={authBusy}>Resend email code</button>
+              <button className="auth-link" type="button" onClick={() => void continueRegistrationWithoutEmail()} disabled={authBusy}>Continue with phone only</button>
+            </form>
+          ) : phoneConfirmation ? (
             <form onSubmit={(event) => void confirmPhoneCode(event)}>
-              <label>SMS verification code<input inputMode="numeric" autoComplete="one-time-code" value={verificationCode} onChange={(event) => setVerificationCode(event.target.value)} required minLength={4} maxLength={8} /></label>
-              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : "Verify and continue"}</button>
-              <button className="auth-link" type="button" onClick={() => { setPhoneConfirmation(null); setVerificationCode(""); }}>Use a different number</button>
+              <label>SMS verification code<input inputMode="numeric" autoComplete="one-time-code" value={verificationCode} onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 8))} required minLength={4} maxLength={8} /></label>
+              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : "Verify and register"}</button>
+              <button className="auth-link" type="button" onClick={() => { setPhoneConfirmation(null); setVerificationCode(""); registrationFlowRef.current = false; }}>Use a different number</button>
+            </form>
+          ) : authMode === "signup" ? (
+            <form onSubmit={(event) => void requestPhoneCode(event)}>
+              <label>Full name<input autoComplete="name" value={registrationName} onChange={(event) => setRegistrationName(event.target.value)} required maxLength={80} /></label>
+              <label>Email (optional)<input type="email" autoComplete="email" placeholder="name@example.com" value={registrationEmail} onChange={(event) => setRegistrationEmail(event.target.value)} maxLength={254} /></label>
+              <small className="phone-region">A verified email can also be used for Google sign-in.</small>
+              <label>Mobile number<input type="tel" autoComplete="tel" inputMode="tel" placeholder="+919876543210" value={phoneNumber} onChange={(event) => setPhoneNumber(sanitizePhoneInput(event.target.value))} required /></label>
+              <small className="phone-region">{detectedPhoneRegion(phoneNumber)}</small>
+              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Sending code…" : "Send SMS verification code"}</button>
+              <small className="auth-footnote">Enter digits for Indian numbers, or include +country code for other regions. New accounts require admin approval after OTP verification.</small>
             </form>
           ) : (
             <>
               <button className="google-button" type="button" onClick={() => void signInWithGoogle()} disabled={authBusy || !firebaseAuth}><span aria-hidden="true">G</span>{authBusy ? "Connecting…" : "Continue with Google"}</button>
-              <div className="auth-divider"><span>or use mobile</span></div>
-              <form onSubmit={(event) => void requestPhoneCode(event)}>
-                <label>Mobile number<input type="tel" autoComplete="tel" placeholder="+919876543210" value={phoneNumber} onChange={(event) => setPhoneNumber(event.target.value)} required /></label>
-                <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Sending code…" : "Send verification code"}</button>
+              <div className="auth-divider"><span>or use a mobile token</span></div>
+              <label>Mobile number<input type="tel" autoComplete="tel" inputMode="tel" placeholder="+919876543210" value={loginPhoneNumber} onChange={(event) => { setLoginPhoneNumber(sanitizePhoneInput(event.target.value)); setLoginCodeRequested(false); }} /></label>
+              <small className="phone-region">{detectedPhoneRegion(loginPhoneNumber)}</small>
+              <button className="primary-button full-button" type="button" onClick={() => void requestLoginCode()} disabled={authBusy || !firebaseAuth}>{authBusy ? "Sending…" : loginCodeRequested ? "Resend token" : "Request login token"}</button>
+              <form onSubmit={(event) => void signInWithCode(event)}>
+                <label>Daily or SMS token<input inputMode="numeric" autoComplete="one-time-code" value={loginCode} onChange={(event) => setLoginCode(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} /></label>
+                <button className="secondary-button full-button auth-submit" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Signing in…" : "Sign in with token"}</button>
               </form>
+              <div className="auth-divider"><span>or use your PIN</span></div>
+              <form onSubmit={(event) => void signInWithPin(event)}>
+                <label>Mobile number or email<input autoComplete="username" value={pinIdentifier} onChange={(event) => setPinIdentifier(event.target.value)} /></label>
+                <label>6-digit PIN<input type="password" inputMode="numeric" autoComplete="off" value={pinValue} onChange={(event) => setPinValue(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} /></label>
+                <button className="secondary-button full-button auth-submit" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Signing in…" : "Sign in with PIN"}</button>
+              </form>
+              <small className="auth-footnote">PIN sign-in is available only on the day it was set. All sessions expire after one hour or at midnight IST, whichever comes first.</small>
             </>
           )}
           <div id="phone-recaptcha" />
-          <small className="auth-footnote">Phone authentication uses Firebase SMS verification and reCAPTCHA. Standard provider terms and quotas apply.</small>
+          {authMode === "signup" && !phoneConfirmation && !emailVerificationPending && <small className="auth-footnote">Phone authentication uses Firebase SMS verification and reCAPTCHA. SMS quotas and charges may apply.</small>}
         </section>
       </div>
     );
@@ -964,6 +1278,7 @@ function App() {
             quotes={indexQuotes}
             onConnect={() => setShowConnect(true)}
             onNavigate={choosePage}
+            onRefreshStatus={() => void refreshStatus()}
           />
         ) : (
           <div className="content">
@@ -1171,6 +1486,109 @@ function PriceChart({ candles, timeframe }: { candles: Candle[]; timeframe: Time
   </svg></div>;
 }
 
+function PinSetupPanel({ configured, onSaved }: { configured: boolean; onSaved: () => void }) {
+  const [pin, setPin] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+
+  async function savePin(event: React.FormEvent) {
+    event.preventDefault();
+    if (!/^\d{6}$/.test(pin) || pin !== confirmation) {
+      setError("Enter the same 6-digit PIN in both fields.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/auth/pin", { method: "POST", body: JSON.stringify({ pin }) });
+      setSaved(true);
+      setPin("");
+      setConfirmation("");
+      onSaved();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Could not save your PIN.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="panel security-panel">
+    <div className="panel-head"><div><h3>Daily sign-in PIN</h3><span className="panel-subtitle">A 6-digit PIN lets you return after closing the app or the one-hour session timeout.</span></div><span className={configured ? "paper-pill" : "tag-neutral"}>{configured ? "SET FOR TODAY" : "NOT SET"}</span></div>
+    <form className="pin-form" onSubmit={(event) => void savePin(event)}>
+      <label>New PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
+      <label>Confirm PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
+      <button className="secondary-button" type="submit" disabled={busy}>{busy ? "Saving…" : configured ? "Change PIN" : "Set PIN"}</button>
+    </form>
+    {error && <div className="auth-error" role="alert">{error}</div>}
+    {saved && <small className="auth-footnote">PIN saved. It will stop working at midnight IST; use a login token or Google sign-in after that.</small>}
+  </section>;
+}
+
+type PendingRegistration = {
+  uid: string;
+  name: string;
+  email: string | null;
+  emailVerified: boolean;
+  phoneNumber: string | null;
+  phoneVerified: boolean;
+  createdAtMs: number;
+};
+
+function AdminAccessPanel() {
+  const [registrations, setRegistrations] = useState<PendingRegistration[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyUid, setBusyUid] = useState("");
+  const [error, setError] = useState("");
+
+  const loadRegistrations = useCallback(async () => {
+    try {
+      const result = await api<{ registrations: PendingRegistration[] }>("/api/admin/registrations");
+      setRegistrations(result.registrations);
+      setError("");
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "Could not load access requests.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRegistrations();
+    const timer = window.setInterval(() => void loadRegistrations(), 60_000);
+    return () => window.clearInterval(timer);
+  }, [loadRegistrations]);
+
+  async function decide(uid: string, decision: "approve" | "deny") {
+    setBusyUid(uid);
+    setError("");
+    try {
+      await api("/api/admin/registrations", {
+        method: "POST",
+        body: JSON.stringify({ uid, decision }),
+      });
+      await loadRegistrations();
+    } catch (decisionError) {
+      setError(decisionError instanceof Error ? decisionError.message : "Could not update this request.");
+    } finally {
+      setBusyUid("");
+    }
+  }
+
+  return <section className="panel admin-panel">
+    <div className="panel-head"><div><h3>Access requests</h3><span className="panel-subtitle">Approve only users you have provisioned.</span></div><span className={registrations.length ? "admin-alert" : "tag-neutral"}>{registrations.length} PENDING</span></div>
+    {error && <div className="auth-error" role="alert">{error}</div>}
+    {loading ? <div className="empty-positions">Loading registrations…</div>
+      : registrations.length === 0 ? <div className="empty-positions">No pending account requests.</div>
+        : <div className="admin-registrations">{registrations.map((registration) => <div className="admin-registration" key={registration.uid}>
+          <div><b>{registration.name}</b><small>{registration.email ?? "No email provided"}{registration.email ? registration.emailVerified ? " · email verified" : " · email unverified" : ""}</small><small>{registration.phoneNumber ?? "No mobile"} · SMS {registration.phoneVerified ? "verified" : "unverified"}</small></div>
+          <small>{registration.createdAtMs ? new Date(registration.createdAtMs).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) + " IST" : "Just now"}</small>
+          <div className="admin-actions"><button className="secondary-button" type="button" disabled={busyUid === registration.uid || Boolean(registration.email && !registration.emailVerified)} onClick={() => void decide(registration.uid, "approve")}>{busyUid === registration.uid ? "Saving…" : "Approve"}</button><button className="admin-deny" type="button" disabled={busyUid === registration.uid} onClick={() => void decide(registration.uid, "deny")}>Deny</button></div>
+        </div>)}</div>}
+  </section>;
+}
+
 function HomePage({
   status,
   positions,
@@ -1178,6 +1596,7 @@ function HomePage({
   quotes,
   onConnect,
   onNavigate,
+  onRefreshStatus,
 }: {
   status: AppStatus;
   positions: Position[];
@@ -1185,6 +1604,7 @@ function HomePage({
   quotes: Record<string, Quote>;
   onConnect: () => void;
   onNavigate: (page: Page) => void;
+  onRefreshStatus: () => void;
 }) {
   const profile = status.profile;
   return <div className="content home-content">
@@ -1196,6 +1616,8 @@ function HomePage({
       </div>
       <div className="panel account-panel"><div className="panel-head"><div><h3>Paper account</h3><span className="panel-subtitle">Local browser simulation · no broker orders</span></div><span className="paper-pill"><i /> PAPER</span></div><div className="balance-block"><span>AVAILABLE BALANCE</span><b>Not provided</b><small>Upstox profile API does not provide buying power or account balance.</small></div><div className="home-stat-row"><span>Open positions <b>{positions.length}</b></span><span>Today’s realized loss <b className="muted">Not tracked persistently</b></span></div></div>
     </section>
+    <PinSetupPanel configured={status.user?.pinConfigured === true} onSaved={onRefreshStatus} />
+    {status.user?.role === "admin" && <AdminAccessPanel />}
     <section className="panel home-market"><div className="panel-head"><div><h3>Market watch</h3><span className="panel-subtitle">Index instrument master · quote shown only when fetched</span></div><button className="text-button" onClick={() => onNavigate("equity")}>Open market workspace →</button></div><div className="home-market-grid">{instruments.map((item) => {const quote = quotes[item.instrumentKey]; return <div className="home-market-card" key={item.instrumentKey}><span>{item.symbol}</span><b>{quote ? `₹${fmtPrice(quote.lastPrice)}` : "—"}</b><small>{quote ? formatTime(quote.lastTradeTime ?? quote.receivedAt) + " IST" : "No quote loaded"}</small></div>;})}</div>{instruments.length === 0 && <div className="empty-positions">Connect Upstox to load the official index instrument master.</div>}</section>
     <section className="panel onboarding-panel"><div className="onboarding-icon">ⓘ</div><div><h3>Execution is disabled</h3><p>This build supports official Upstox market data and paper-only position simulation. It does not submit live orders, make win-rate claims, or provide guaranteed targets. Verify exchange and broker requirements before using any automated trading system.</p></div></section>
   </div>;

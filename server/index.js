@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { createServer } from "node:http";
-import { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
 import { createReadStream } from "node:fs";
 import { access } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
@@ -10,6 +11,15 @@ import WebSocket, { WebSocketServer } from "ws";
 import { applicationDefault, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import {
+  ADMIN_EMAIL,
+  ADMIN_PHONE,
+  indiaDateKey,
+  isAdminIdentity,
+  nextIndiaMidnight,
+  normalizePhoneNumber,
+  sessionExpiry,
+} from "./authPolicy.js";
 
 const port = Number(process.env.PORT ?? 8787);
 const production = process.env.NODE_ENV === "production";
@@ -18,7 +28,7 @@ const masterUrl = "https://assets.upstox.com/market-quote/instruments/exchange/c
 const tokenCookie = "pulseoptimus_upstox";
 const appCookie = "pulseoptimus_app";
 const tokenLifetimeSeconds = 12 * 60 * 60;
-const appSessionLifetimeSeconds = 60 * 60;
+const scryptAsync = promisify(scrypt);
 const masterCacheMs = 24 * 60 * 60 * 1000;
 const oauthStateCookie = "pulseoptimus_oauth_state";
 let instrumentsCache = null;
@@ -108,9 +118,13 @@ function appSessionValue(uid, expiresAt, identity = {}) {
   const secret = signingSecret();
   if (!secret) return null;
   const payload = Buffer.from(JSON.stringify({
+    version: 2,
     uid,
     email: identity.email,
     displayName: identity.displayName,
+    role: identity.role,
+    phoneNumber: identity.phoneNumber,
+    pinConfigured: identity.pinConfigured === true,
     expiresAt,
     nonce: randomBytes(24).toString("base64url"),
   })).toString("base64url");
@@ -128,7 +142,9 @@ function getAppSession(request) {
   if (!safeEqual(signature, expected)) return null;
   try {
     const session = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    if (typeof session.uid !== "string" || !session.uid
+    if (session.version !== 2
+      || typeof session.uid !== "string" || !session.uid
+      || !["admin", "user"].includes(session.role)
       || !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= Date.now()) return null;
     return session;
   } catch {
@@ -188,6 +204,9 @@ function firebaseAdminApp() {
     ?? initializeApp({
       credential: applicationDefault(),
       projectId: process.env.FIREBASE_PROJECT_ID,
+      ...(process.env.FIREBASE_SERVICE_ACCOUNT_ID
+        ? { serviceAccountId: process.env.FIREBASE_SERVICE_ACCOUNT_ID }
+        : {}),
     }, "pulseoptimus-prime");
 }
 
@@ -197,6 +216,255 @@ function firebaseAuth() {
 
 function firestore() {
   return getFirestore(firebaseAdminApp());
+}
+
+function authFailure(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function accessRef(uid) {
+  return firestore().collection("appUsers").doc(uid);
+}
+
+async function getApprovedAccess(decoded) {
+  if (isAdminIdentity(decoded)) {
+    const ref = accessRef(decoded.uid);
+    const previous = await ref.get();
+    const current = previous.exists ? previous.data() : {};
+    const email = typeof decoded.email === "string" ? decoded.email : null;
+    const phoneNumber = typeof decoded.phone_number === "string" ? decoded.phone_number : null;
+    await ref.set({
+      uid: decoded.uid,
+      name: current.name ?? decoded.name ?? "Administrator",
+      email: email ?? current.email ?? null,
+      emailLower: email?.toLowerCase() ?? current.emailLower ?? null,
+      phoneNumber: phoneNumber ?? current.phoneNumber ?? null,
+      phoneVerified: Boolean(phoneNumber),
+      status: "approved",
+      role: "admin",
+      updatedAtMs: Date.now(),
+    }, { merge: true });
+    const record = { ...current, role: "admin", status: "approved", phoneNumber: phoneNumber ?? current.phoneNumber };
+    return {
+      record,
+      role: "admin",
+      pinConfigured: record.pinSetDay === indiaDateKey(),
+    };
+  }
+
+  const ref = accessRef(decoded.uid);
+  let snapshot = await ref.get();
+  if (!snapshot.exists && decoded.email_verified === true && typeof decoded.email === "string") {
+    const matches = await firestore().collection("appUsers")
+      .where("emailLower", "==", decoded.email.toLowerCase())
+      .limit(10)
+      .get();
+    const approvedMatch = matches.docs.find((document) => document.get("status") === "approved");
+    if (approvedMatch) {
+      const linked = approvedMatch.data();
+      await ref.set({
+        ...linked,
+        uid: decoded.uid,
+        role: "user",
+        email: decoded.email,
+        emailLower: decoded.email.toLowerCase(),
+        linkedAtMs: Date.now(),
+      });
+      snapshot = await ref.get();
+    }
+  }
+  if (!snapshot.exists) {
+    throw authFailure(403, "This account is not provisioned. Register and wait for administrator approval.");
+  }
+  const record = snapshot.data();
+  if (record.status !== "approved") {
+    throw authFailure(403, record.status === "denied"
+      ? "Access to this workspace was not approved. Contact the administrator."
+      : "Your registration is awaiting administrator approval.");
+  }
+  return {
+    record,
+    role: "user",
+    pinConfigured: record.pinSetDay === indiaDateKey(),
+  };
+}
+
+async function verifyFirebaseIdToken(idToken) {
+  if (typeof idToken !== "string" || idToken.length > 12_000) {
+    throw authFailure(400, "A valid Firebase sign-in token is required.");
+  }
+  try {
+    return await firebaseAuth().verifyIdToken(idToken);
+  } catch (error) {
+    const invalidTokenCodes = new Set([
+      "auth/argument-error",
+      "auth/invalid-id-token",
+      "auth/id-token-expired",
+      "auth/id-token-revoked",
+      "auth/invalid-user-token",
+    ]);
+    if (invalidTokenCodes.has(error.code)) {
+      throw authFailure(401, "The sign-in token was rejected. Sign in again.");
+    }
+    throw error;
+  }
+}
+
+function clientIdentity(decoded, access) {
+  return {
+    email: typeof decoded.email === "string" ? decoded.email.slice(0, 256) : access.record.email ?? null,
+    displayName: typeof decoded.name === "string"
+      ? decoded.name.slice(0, 256)
+      : access.record.name ?? null,
+    role: access.role,
+    phoneNumber: typeof decoded.phone_number === "string"
+      ? decoded.phone_number
+      : access.record.phoneNumber ?? null,
+    pinConfigured: access.pinConfigured,
+  };
+}
+
+async function requireAdmin(request, response) {
+  const session = getAppSession(request);
+  if (!session) {
+    sendJson(response, 401, { error: "Sign in to this private workspace first." });
+    return null;
+  }
+  if (session.role !== "admin") {
+    sendJson(response, 403, { error: "Administrator access is required." });
+    return null;
+  }
+  return session;
+}
+
+function codeDigest(kind, uid, code, dayKey = "") {
+  const secret = signingSecret();
+  if (!secret) throw new Error("APP_SESSION_SECRET is not configured.");
+  return createHmac("sha256", secret)
+    .update(`${kind}:${uid}:${dayKey}:${code}`)
+    .digest("hex");
+}
+
+function twilioConfigured() {
+  return Boolean(process.env.TWILIO_ACCOUNT_SID
+    && process.env.TWILIO_AUTH_TOKEN
+    && process.env.TWILIO_FROM_NUMBER);
+}
+
+async function sendSms(phoneNumber, body) {
+  if (!twilioConfigured()) {
+    throw authFailure(503, "SMS delivery is not configured. Add the Twilio credentials to the server environment.");
+  }
+  const accountSid = process.env.TWILIO_ACCOUNT_SID;
+  const form = new URLSearchParams({
+    To: phoneNumber,
+    From: process.env.TWILIO_FROM_NUMBER,
+    Body: body,
+  });
+  const authorization = Buffer.from(`${accountSid}:${process.env.TWILIO_AUTH_TOKEN}`).toString("base64");
+  const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${authorization}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: form,
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) {
+    console.error("SMS provider rejected a delivery request:", response.status);
+    throw authFailure(502, "The SMS provider could not deliver the code. Try again later.");
+  }
+}
+
+async function sendEmailCode(email, name, code) {
+  if (!process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL) {
+    throw authFailure(503, "Email verification is not configured. Add the Resend API key and verified sender to the server environment.");
+  }
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: process.env.RESEND_FROM_EMAIL,
+      to: [email],
+      subject: "PulseOptimus Prime email verification",
+      text: `Hello ${name}, your verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this email.`,
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) {
+    console.error("Email provider rejected a verification message:", response.status);
+    throw authFailure(502, "The email provider could not deliver the verification code. Try again later.");
+  }
+}
+
+async function findApprovedPhoneAccount(phoneNumber) {
+  let firebaseUser;
+  try {
+    firebaseUser = await firebaseAuth().getUserByPhoneNumber(phoneNumber);
+  } catch (error) {
+    if (error.code === "auth/user-not-found") return null;
+    throw error;
+  }
+  const snapshot = await accessRef(firebaseUser.uid).get();
+  if ((!snapshot.exists || snapshot.get("status") !== "approved") && phoneNumber !== ADMIN_PHONE) return null;
+  if (!snapshot.exists && phoneNumber === ADMIN_PHONE) {
+    return { firebaseUser, record: { status: "approved", role: "admin", phoneNumber } };
+  }
+  return { firebaseUser, record: snapshot.data() };
+}
+
+function clientIp(request) {
+  return request.headers["x-forwarded-for"]?.split(",")[0]?.trim()
+    ?? request.socket.remoteAddress
+    ?? "unknown";
+}
+
+function checkLoginThrottle(request, response) {
+  const ip = clientIp(request);
+  const attempt = loginAttempts.get(ip);
+  if (attempt && attempt.blockedUntil > Date.now()) {
+    sendJson(response, 429, { error: "Too many sign-in attempts. Try again in 15 minutes." });
+    return false;
+  }
+  return true;
+}
+
+function recordLoginFailure(request) {
+  const ip = clientIp(request);
+  const previous = loginAttempts.get(ip);
+  const current = previous && Date.now() - previous.windowStarted < 15 * 60 * 1000
+    ? previous
+    : { windowStarted: Date.now(), failures: 0, blockedUntil: 0 };
+  current.failures += 1;
+  if (current.failures >= 5) current.blockedUntil = Date.now() + 15 * 60 * 1000;
+  loginAttempts.set(ip, current);
+}
+
+async function verifyLoginCode(ref, uid, code, kind, dayKey = "") {
+  const now = Date.now();
+  return firestore().runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) return false;
+    const challenge = snapshot.data();
+    if (challenge.expiresAtMs <= now || challenge.attempts >= 5 || challenge.usedAtMs) return false;
+    const valid = safeEqual(challenge.codeHash, codeDigest(kind, uid, code, dayKey));
+    if (valid) {
+      transaction.update(ref, { usedAtMs: now });
+      return true;
+    }
+    transaction.update(ref, { attempts: FieldValue.increment(1) });
+    return false;
+  });
+}
+
+function pinDigest(pin, salt) {
+  return scryptAsync(pin, salt, 64).then((value) => Buffer.from(value).toString("hex"));
 }
 
 function getOAuthError() {
@@ -494,48 +762,463 @@ async function serveApi(request, response, url) {
   if (url.pathname === "/api/auth/session" && request.method === "POST") {
     const notReady = appNotReadyReason();
     if (notReady) return sendJson(response, 503, { error: notReady });
-    const clientIp = request.headers["x-forwarded-for"]?.split(",")[0]?.trim() ?? request.socket.remoteAddress ?? "unknown";
-    const attempt = loginAttempts.get(clientIp);
-    if (attempt && attempt.blockedUntil > Date.now()) {
-      return sendJson(response, 429, { error: "Too many sign-in attempts. Try again in 15 minutes." });
-    }
+    if (!checkLoginThrottle(request, response)) return;
     const body = await readJsonBody(request);
-    if (typeof body.idToken !== "string" || body.idToken.length > 12_000) {
-      return sendJson(response, 400, { error: "A valid Firebase sign-in token is required." });
-    }
     let decoded;
     try {
-      decoded = await firebaseAuth().verifyIdToken(body.idToken);
+      decoded = await verifyFirebaseIdToken(body.idToken);
     } catch (error) {
-      const invalidTokenCodes = new Set([
-        "auth/argument-error",
-        "auth/invalid-id-token",
-        "auth/id-token-expired",
-        "auth/id-token-revoked",
-        "auth/invalid-user-token",
-      ]);
-      if (!invalidTokenCodes.has(error.code)) throw error;
-      const current = attempt && Date.now() - attempt.windowStarted < 15 * 60 * 1000
-        ? attempt
-        : { windowStarted: Date.now(), failures: 0, blockedUntil: 0 };
-      current.failures += 1;
-      if (current.failures >= 5) current.blockedUntil = Date.now() + 15 * 60 * 1000;
-      loginAttempts.set(clientIp, current);
-      return sendJson(response, 401, { error: "The sign-in token was rejected. Sign in again." });
+      if (error.status === 401) {
+        recordLoginFailure(request);
+        return sendJson(response, 401, { error: error.message });
+      }
+      throw error;
     }
-    if (typeof decoded.uid !== "string" || !decoded.uid || !Number.isFinite(decoded.exp)) {
+    if (typeof decoded.uid !== "string" || !decoded.uid
+      || !Number.isFinite(decoded.exp) || !Number.isFinite(decoded.auth_time)) {
       return sendJson(response, 401, { error: "The sign-in token is incomplete or expired." });
     }
-    loginAttempts.delete(clientIp);
-    const expiresAt = Math.min(Date.now() + appSessionLifetimeSeconds * 1000, decoded.exp * 1000);
+    const access = await getApprovedAccess(decoded);
+    loginAttempts.delete(clientIp(request));
+    const identity = clientIdentity(decoded, access);
+    const expiresAt = sessionExpiry(Date.now(), decoded.auth_time, decoded.exp);
     const maxAge = Math.floor((expiresAt - Date.now()) / 1000);
     if (maxAge <= 0) return sendJson(response, 401, { error: "The sign-in token has expired. Sign in again." });
-    const identity = {
-      email: typeof decoded.email === "string" ? decoded.email.slice(0, 256) : null,
-      displayName: typeof decoded.name === "string" ? decoded.name.slice(0, 256) : null,
-    };
     setCookie(response, appCookie, appSessionValue(decoded.uid, expiresAt, identity), maxAge);
-    return sendJson(response, 200, { authenticated: true, uid: decoded.uid, ...identity });
+    return sendJson(response, 200, { authenticated: true, uid: decoded.uid, ...identity, expiresAt });
+  }
+  if (url.pathname === "/api/auth/register" && request.method === "POST") {
+    const notReady = appNotReadyReason();
+    if (notReady) return sendJson(response, 503, { error: notReady });
+    const body = await readJsonBody(request);
+    const decoded = await verifyFirebaseIdToken(body.idToken);
+    const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "";
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    const phoneNumber = normalizePhoneNumber(body.phoneNumber);
+    if (!name) return sendJson(response, 400, { error: "Name is required." });
+    if (!phoneNumber || decoded.phone_number !== phoneNumber) {
+      return sendJson(response, 403, { error: "Verify the same mobile number entered in the registration form." });
+    }
+    if (email && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)) {
+      return sendJson(response, 400, { error: "Enter a valid email address or leave it blank." });
+    }
+    if (isAdminIdentity(decoded)) {
+      return sendJson(response, 409, { error: "The administrator account does not need registration." });
+    }
+    if (email === ADMIN_EMAIL) {
+      return sendJson(response, 409, { error: "That email is reserved for the administrator account." });
+    }
+    if (email) {
+      const emailMatches = await firestore().collection("appUsers")
+        .where("emailLower", "==", email)
+        .limit(10)
+        .get();
+      if (emailMatches.docs.some((document) => document.id !== decoded.uid)) {
+        return sendJson(response, 409, { error: "That email is already associated with another account." });
+      }
+    }
+    const ref = accessRef(decoded.uid);
+    const existing = await ref.get();
+    if (existing.exists && ["approved", "denied"].includes(existing.get("status"))) {
+      return sendJson(response, 409, { error: "This account already has an administrator decision." });
+    }
+    const now = Date.now();
+    await ref.set({
+      uid: decoded.uid,
+      name,
+      email: email || null,
+      emailLower: email || null,
+      emailVerified: !email,
+      phoneNumber,
+      phoneVerified: true,
+      role: "user",
+      status: "pending",
+      createdAtMs: existing.exists ? existing.get("createdAtMs") ?? now : now,
+      updatedAtMs: now,
+      ...(!email ? {
+        emailOtpHash: FieldValue.delete(),
+        emailOtpExpiresAtMs: FieldValue.delete(),
+        emailOtpAttempts: FieldValue.delete(),
+        emailOtpNonce: FieldValue.delete(),
+      } : {}),
+    }, { merge: true });
+    if (email) {
+      const code = String(randomInt(100_000, 1_000_000));
+      const nonce = randomUUID();
+      const emailOtpExpiresAtMs = now + 10 * 60 * 1000;
+      const issuance = await firestore().runTransaction(async (transaction) => {
+        const previous = await transaction.get(ref);
+        const lastSentAtMs = previous.exists ? previous.get("emailOtpSentAtMs") ?? 0 : 0;
+        if (lastSentAtMs && now - lastSentAtMs < 60_000) return "cooldown";
+        const previousWindow = previous.exists ? previous.get("emailOtpWindowMs") ?? 0 : 0;
+        const requestCount = previous.exists && now - previousWindow < 60 * 60 * 1000
+          ? previous.get("emailOtpRequestCount") ?? 0
+          : 0;
+        if (requestCount >= 5) return "hourly-limit";
+        transaction.set(ref, {
+          emailOtpHash: codeDigest("email-otp", decoded.uid, code),
+          emailOtpExpiresAtMs,
+          emailOtpAttempts: 0,
+          emailOtpNonce: nonce,
+          emailOtpSentAtMs: now,
+          emailOtpWindowMs: requestCount === 0 ? now : previousWindow,
+          emailOtpRequestCount: requestCount + 1,
+        }, { merge: true });
+        return "issued";
+      });
+      if (issuance !== "issued") {
+        return sendJson(response, 429, { error: issuance === "cooldown"
+          ? "Wait one minute before requesting another email code."
+          : "Email verification request limit reached. Try again in one hour." });
+      }
+      try {
+        await sendEmailCode(email, name, code);
+      } catch (error) {
+        await firestore().runTransaction(async (transaction) => {
+          const current = await transaction.get(ref);
+          if (current.exists && current.get("emailOtpNonce") === nonce) {
+            transaction.update(ref, {
+              emailOtpHash: FieldValue.delete(),
+              emailOtpExpiresAtMs: FieldValue.delete(),
+              emailOtpNonce: FieldValue.delete(),
+            });
+          }
+        });
+        throw error;
+      }
+    }
+    return sendJson(response, 200, { registered: true, emailVerificationRequired: Boolean(email) });
+  }
+  if (url.pathname === "/api/auth/register/email-verify" && request.method === "POST") {
+    const notReady = appNotReadyReason();
+    if (notReady) return sendJson(response, 503, { error: notReady });
+    const body = await readJsonBody(request);
+    const decoded = await verifyFirebaseIdToken(body.idToken);
+    const code = typeof body.code === "string" ? body.code.trim() : "";
+    if (!/^\d{6}$/.test(code)) return sendJson(response, 400, { error: "Enter the 6-digit email code." });
+    const ref = accessRef(decoded.uid);
+    const result = await firestore().runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists || snapshot.get("status") !== "pending" || !snapshot.get("email")) {
+        return "registration-missing";
+      }
+      if (snapshot.get("emailVerified") === true) return "verified";
+      const expiresAt = snapshot.get("emailOtpExpiresAtMs");
+      const attempts = snapshot.get("emailOtpAttempts") ?? 0;
+      if (!snapshot.get("emailOtpHash") || expiresAt <= Date.now()) return "expired";
+      if (attempts >= 5) return "locked";
+      if (!safeEqual(snapshot.get("emailOtpHash"), codeDigest("email-otp", decoded.uid, code))) {
+        transaction.update(ref, { emailOtpAttempts: FieldValue.increment(1) });
+        return "invalid";
+      }
+      transaction.update(ref, {
+        emailVerified: true,
+        emailOtpHash: FieldValue.delete(),
+        emailOtpExpiresAtMs: FieldValue.delete(),
+        emailOtpAttempts: FieldValue.delete(),
+        emailOtpNonce: FieldValue.delete(),
+        updatedAtMs: Date.now(),
+      });
+      return "verified";
+    });
+    if (result !== "verified") {
+      const messages = {
+        "registration-missing": "No pending registration with an email address was found.",
+        expired: "The email verification code expired. Submit registration again to request a new one.",
+        locked: "Too many incorrect email codes. Submit registration again to request a new code.",
+        invalid: "That email verification code is incorrect.",
+      };
+      return sendJson(response, result === "invalid" ? 401 : 400, { error: messages[result] });
+    }
+    return sendJson(response, 200, { emailVerified: true, awaitingApproval: true });
+  }
+  if (url.pathname === "/api/auth/token/request" && request.method === "POST") {
+    const notReady = appNotReadyReason();
+    if (notReady) return sendJson(response, 503, { error: notReady });
+    if (!checkLoginThrottle(request, response)) return;
+    const body = await readJsonBody(request);
+    const phoneNumber = normalizePhoneNumber(body.phoneNumber);
+    if (!phoneNumber) return sendJson(response, 400, { error: "Enter a valid mobile number with its country code." });
+    const account = await findApprovedPhoneAccount(phoneNumber);
+    if (!account) return sendJson(response, 200, { requested: true, message: "If this number is approved, a login code will be sent." });
+    const now = Date.now();
+    const ref = firestore().collection("loginChallenges").doc(account.firebaseUser.uid);
+    const code = String(randomInt(100_000, 1_000_000));
+    const nonce = randomUUID();
+    const issuance = await firestore().runTransaction(async (transaction) => {
+      const previous = await transaction.get(ref);
+      const lastSentAtMs = previous.exists ? previous.get("sentAtMs") ?? 0 : 0;
+      if (lastSentAtMs && now - lastSentAtMs < 60_000) return "cooldown";
+      const previousWindow = previous.exists ? previous.get("requestWindowMs") ?? 0 : 0;
+      const requestCount = previous.exists
+        && now - previousWindow < 60 * 60 * 1000
+        ? previous.get("requestCount") ?? 0
+        : 0;
+      if (requestCount >= 5) return "hourly-limit";
+      transaction.set(ref, {
+        codeHash: codeDigest("requested-login", account.firebaseUser.uid, code),
+        expiresAtMs: now + 10 * 60 * 1000,
+        sentAtMs: now,
+        attempts: 0,
+        nonce,
+        requestWindowMs: requestCount === 0 ? now : previousWindow,
+        requestCount: requestCount + 1,
+      });
+      return "issued";
+    });
+    if (issuance !== "issued") {
+      return sendJson(response, 429, { error: issuance === "cooldown"
+        ? "Wait one minute before requesting another code."
+        : "Login-code request limit reached. Try again in one hour." });
+    }
+    try {
+      await sendSms(phoneNumber, `PulseOptimus Prime login code: ${code}. Expires in 10 minutes. Do not share it.`);
+    } catch (error) {
+      await firestore().runTransaction(async (transaction) => {
+        const current = await transaction.get(ref);
+        if (current.exists && current.get("nonce") === nonce) {
+          transaction.update(ref, {
+            codeHash: FieldValue.delete(),
+            expiresAtMs: FieldValue.delete(),
+            attempts: FieldValue.delete(),
+            nonce: FieldValue.delete(),
+          });
+        }
+      });
+      throw error;
+    }
+    loginAttempts.delete(clientIp(request));
+    return sendJson(response, 200, { requested: true, message: "A login code was sent to your mobile number." });
+  }
+  if (url.pathname === "/api/auth/token/verify" && request.method === "POST") {
+    const notReady = appNotReadyReason();
+    if (notReady) return sendJson(response, 503, { error: notReady });
+    if (!checkLoginThrottle(request, response)) return;
+    const body = await readJsonBody(request);
+    const phoneNumber = normalizePhoneNumber(body.phoneNumber);
+    const code = typeof body.code === "string" ? body.code.trim() : "";
+    if (!phoneNumber || !/^\d{6}$/.test(code)) {
+      recordLoginFailure(request);
+      return sendJson(response, 400, { error: "Enter a valid mobile number and 6-digit code." });
+    }
+    const account = await findApprovedPhoneAccount(phoneNumber);
+    if (!account) {
+      recordLoginFailure(request);
+      return sendJson(response, 401, { error: "The mobile number or code is invalid, expired, or not approved." });
+    }
+    const challengeRef = firestore().collection("loginChallenges").doc(account.firebaseUser.uid);
+    const challenge = await challengeRef.get();
+    let verified = false;
+    if (challenge.exists && challenge.get("codeHash")) {
+      verified = await verifyLoginCode(challengeRef, account.firebaseUser.uid, code, "requested-login");
+    }
+    if (!verified) {
+      const dayKey = indiaDateKey();
+      const dailyRef = firestore().collection("dailyLoginCodes").doc(account.firebaseUser.uid);
+      const daily = await dailyRef.get();
+      if (daily.exists && daily.get("dayKey") === dayKey) {
+        verified = await verifyLoginCode(dailyRef, account.firebaseUser.uid, code, "daily-login", dayKey);
+      }
+    }
+    if (!verified) {
+      recordLoginFailure(request);
+      return sendJson(response, 401, { error: "The mobile number or code is invalid, expired, or not approved." });
+    }
+    loginAttempts.delete(clientIp(request));
+    return sendJson(response, 200, { customToken: await firebaseAuth().createCustomToken(account.firebaseUser.uid) });
+  }
+  if (url.pathname === "/api/auth/pin/login" && request.method === "POST") {
+    const notReady = appNotReadyReason();
+    if (notReady) return sendJson(response, 503, { error: notReady });
+    if (!checkLoginThrottle(request, response)) return;
+    const body = await readJsonBody(request);
+    const identifier = typeof body.identifier === "string" ? body.identifier.trim() : "";
+    const pin = typeof body.pin === "string" ? body.pin : "";
+    const phoneNumber = normalizePhoneNumber(identifier);
+    if ((!phoneNumber && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier))
+      || !/^\d{6}$/.test(pin)) {
+      recordLoginFailure(request);
+      return sendJson(response, 400, { error: "Enter a valid mobile number or email and 6-digit PIN." });
+    }
+    let account;
+    if (phoneNumber) {
+      account = await findApprovedPhoneAccount(phoneNumber);
+    } else {
+      let firebaseUser;
+      try {
+        firebaseUser = await firebaseAuth().getUserByEmail(identifier.toLowerCase());
+      } catch (error) {
+        if (error.code !== "auth/user-not-found") throw error;
+      }
+      if (firebaseUser) {
+        const snapshot = await accessRef(firebaseUser.uid).get();
+        if (snapshot.exists && snapshot.get("status") === "approved") {
+          account = { firebaseUser, record: snapshot.data() };
+        } else if (identifier.toLowerCase() === ADMIN_EMAIL && firebaseUser.emailVerified) {
+          account = { firebaseUser, record: { status: "approved", role: "admin" } };
+        }
+      }
+    }
+    if (!account || account.record.pinSetDay !== indiaDateKey()
+      || typeof account.record.pinSalt !== "string"
+      || typeof account.record.pinHash !== "string") {
+      recordLoginFailure(request);
+      return sendJson(response, 401, { error: "PIN sign-in is unavailable. Request a login code or use Google." });
+    }
+    const candidate = await pinDigest(pin, account.record.pinSalt);
+    if (!safeEqual(candidate, account.record.pinHash)) {
+      recordLoginFailure(request);
+      return sendJson(response, 401, { error: "The mobile number or PIN is incorrect." });
+    }
+    loginAttempts.delete(clientIp(request));
+    return sendJson(response, 200, { customToken: await firebaseAuth().createCustomToken(account.firebaseUser.uid) });
+  }
+  if (url.pathname === "/api/auth/pin" && request.method === "POST") {
+    if (!hasAppAccess(request, response)) return;
+    const session = getAppSession(request);
+    if (!session) return sendJson(response, 401, { error: "Account session expired. Sign in again." });
+    const body = await readJsonBody(request);
+    const pin = typeof body.pin === "string" ? body.pin : "";
+    if (!/^\d{6}$/.test(pin)) return sendJson(response, 400, { error: "Choose a 6-digit numeric PIN." });
+    const salt = randomBytes(16).toString("base64url");
+    const hash = await pinDigest(pin, salt);
+    await accessRef(session.uid).set({
+      pinSalt: salt,
+      pinHash: hash,
+      pinSetDay: indiaDateKey(),
+      updatedAtMs: Date.now(),
+    }, { merge: true });
+    const expiresIn = Math.floor((session.expiresAt - Date.now()) / 1000);
+    if (expiresIn <= 0) return sendJson(response, 401, { error: "Account session expired. Sign in again." });
+    setCookie(response, appCookie, appSessionValue(session.uid, session.expiresAt, {
+      email: session.email,
+      displayName: session.displayName,
+      role: session.role,
+      phoneNumber: session.phoneNumber,
+      pinConfigured: true,
+    }), expiresIn);
+    return sendJson(response, 200, { pinConfigured: true, validUntilIstMidnight: nextIndiaMidnight() });
+  }
+  if (url.pathname === "/api/internal/daily-login-codes" && request.method === "POST") {
+    const notReady = appNotReadyReason();
+    if (notReady) return sendJson(response, 503, { error: notReady });
+    const expected = process.env.DAILY_TOKEN_JOB_SECRET;
+    const supplied = request.headers["x-pulse-daily-token-secret"] ?? "";
+    if (!expected || !safeEqual(supplied, expected)) {
+      return sendJson(response, 401, { error: "Scheduled token job is not authorized." });
+    }
+    if (!twilioConfigured()) {
+      return sendJson(response, 503, { error: "SMS delivery is not configured for daily login codes." });
+    }
+    const dayKey = indiaDateKey();
+    const expiresAtMs = nextIndiaMidnight();
+    const approved = await firestore().collection("appUsers").where("status", "==", "approved").get();
+    let sent = 0;
+    let failed = 0;
+    let alreadyIssued = 0;
+    let skipped = 0;
+    const processedPhones = new Set();
+    for (const userDoc of approved.docs) {
+      const user = userDoc.data();
+      const phoneNumber = normalizePhoneNumber(user.phoneNumber);
+      if (!phoneNumber || processedPhones.has(phoneNumber)) {
+        skipped += 1;
+        continue;
+      }
+      processedPhones.add(phoneNumber);
+      let phoneUser;
+      try {
+        phoneUser = await firebaseAuth().getUserByPhoneNumber(phoneNumber);
+      } catch (error) {
+        if (error.code !== "auth/user-not-found") throw error;
+      }
+      if (!phoneUser) {
+        skipped += 1;
+        continue;
+      }
+      const phoneUserAccess = await accessRef(phoneUser.uid).get();
+      if ((!phoneUserAccess.exists || phoneUserAccess.get("status") !== "approved")
+        && phoneNumber !== ADMIN_PHONE) {
+        skipped += 1;
+        continue;
+      }
+      const ref = firestore().collection("dailyLoginCodes").doc(phoneUser.uid);
+      const current = await ref.get();
+      if (current.exists && current.get("dayKey") === dayKey && current.get("codeHash")) {
+        alreadyIssued += 1;
+        continue;
+      }
+      const code = String(randomInt(100_000, 1_000_000));
+      try {
+        await sendSms(phoneNumber, `PulseOptimus Prime daily login code for ${dayKey}: ${code}. Expires at midnight IST. Do not share it.`);
+        await ref.set({
+          codeHash: codeDigest("daily-login", phoneUser.uid, code, dayKey),
+          dayKey,
+          expiresAtMs,
+          attempts: 0,
+          sentAtMs: Date.now(),
+        });
+        sent += 1;
+      } catch (error) {
+        failed += 1;
+        console.error("Could not issue a daily login code for an approved account:", error.message);
+      }
+    }
+    return sendJson(response, failed ? 503 : 200, { dayKey, sent, failed, alreadyIssued, skipped });
+  }
+  if (url.pathname === "/api/admin/registrations" && request.method === "GET") {
+    const session = await requireAdmin(request, response);
+    if (!session) return;
+    const pending = await firestore().collection("appUsers")
+      .where("status", "==", "pending")
+      .limit(100)
+      .get();
+    const registrations = pending.docs.map((document) => {
+      const user = document.data();
+      return {
+        uid: document.id,
+        name: user.name ?? "—",
+        email: user.email ?? null,
+        emailVerified: user.emailVerified === true,
+        phoneNumber: user.phoneNumber ?? null,
+        phoneVerified: user.phoneVerified === true,
+        createdAtMs: user.createdAtMs ?? 0,
+      };
+    }).sort((left, right) => left.createdAtMs - right.createdAtMs);
+    return sendJson(response, 200, { registrations });
+  }
+  if (url.pathname === "/api/admin/registrations" && request.method === "POST") {
+    const session = await requireAdmin(request, response);
+    if (!session) return;
+    const body = await readJsonBody(request);
+    const uid = typeof body.uid === "string" ? body.uid : "";
+    const decision = body.decision;
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid) || !["approve", "deny"].includes(decision)) {
+      return sendJson(response, 400, { error: "Provide a valid user and approval decision." });
+    }
+    const ref = accessRef(uid);
+    const result = await firestore().runTransaction(async (transaction) => {
+      const registration = await transaction.get(ref);
+      if (!registration.exists || registration.get("status") !== "pending") return "not-pending";
+      if (decision === "approve" && registration.get("email") && registration.get("emailVerified") !== true) {
+        return "email-unverified";
+      }
+      transaction.update(ref, {
+        status: decision === "approve" ? "approved" : "denied",
+        role: "user",
+        decidedAtMs: Date.now(),
+        decidedBy: session.uid,
+        updatedAtMs: Date.now(),
+      });
+      return "updated";
+    });
+    if (result !== "updated") {
+      const message = result === "email-unverified"
+        ? "Verify the registration email before approving this account."
+        : "This registration is no longer pending.";
+      return sendJson(response, 409, { error: message });
+    }
+    return sendJson(response, 200, { updated: true, uid, status: decision === "approve" ? "approved" : "denied" });
   }
   if (url.pathname === "/api/logout" && request.method === "POST") {
     const uid = getAppSession(request)?.uid;
@@ -558,6 +1241,10 @@ async function serveApi(request, response, url) {
       uid: session.uid,
       email: session.email ?? null,
       displayName: session.displayName ?? null,
+      role: session.role,
+      phoneNumber: session.phoneNumber ?? null,
+      pinConfigured: session.pinConfigured === true,
+      expiresAt: session.expiresAt,
     };
     if (!token) return sendJson(response, 200, { appReady: true, authenticated: true, user, upstoxConnected: false });
     try {
@@ -825,10 +1512,14 @@ function isSavedModelState(value, instrumentKey) {
 function isAllowedOrigin(request) {
   const origin = request.headers.origin;
   if (!origin) return false;
-  const configured = (process.env.ALLOWED_ORIGINS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+  const configured = [
+    process.env.APP_BASE_URL,
+    ...(process.env.ALLOWED_ORIGINS ?? "").split(","),
+  ].map((value) => value?.trim().replace(/\/+$/, "")).filter(Boolean);
   if (configured.includes(origin)) return true;
   const host = request.headers["x-forwarded-host"] ?? request.headers.host;
-  const scheme = production ? "https" : "http";
+  const scheme = request.headers["x-forwarded-proto"]?.split(",")[0]?.trim()
+    ?? (production ? "https" : "http");
   return origin === `${scheme}://${host}`;
 }
 
@@ -844,6 +1535,11 @@ const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
   try {
     if (url.pathname.startsWith("/api/")) {
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method)
+        && url.pathname !== "/api/internal/daily-login-codes"
+        && !isAllowedOrigin(request)) {
+        return sendJson(response, 403, { error: "Request origin is not allowed." });
+      }
       return await serveApi(request, response, url);
     }
     if (request.method !== "GET" && request.method !== "HEAD") {

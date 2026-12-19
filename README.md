@@ -21,11 +21,21 @@ Use one Firebase project linked to the Google Cloud project that will host the a
 4. Create a Firestore Native database in a region close to Cloud Run. Keep client Firestore rules closed to direct access; the server verifies Firebase ID tokens and only reads/writes under a hash of the authenticated user's ID. Firestore stores per-account model checkpoints and up to 512 recent labeled feature examples per instrument.
 5. Local Firestore access uses Application Default Credentials. Sign in with `gcloud auth application-default login`, or configure an approved local service-account credential without committing it.
 
-The Firebase web API key is public configuration, not an authorization secret. Keep `APP_SESSION_SECRET`, Upstox client credentials, and Google service-account credentials private.
+The Firebase web API key is public configuration, not an authorization secret. Keep `APP_SESSION_SECRET`, Twilio/Resend API credentials, the daily-job secret, Upstox client credentials, and Google service-account credentials private.
+
+## Approved access, OTPs, and PIN
+
+- Google and Firebase-verified phone sign-ins are accepted only for the static administrator identity or a user record with `status: approved` in the server-only `appUsers` Firestore collection. New registrations are stored as pending; only the administrator can approve or deny them from **Home → Access requests**.
+- The administrator account is recognized from the verified email or verified Firebase phone claim configured in `server/authPolicy.js`. Use Google sign-in with the configured admin email or verify the configured admin phone through Firebase.
+- Registration requires a name and a verified phone. Email is optional; when supplied, a 6-digit email OTP is sent through Resend and must be verified before an administrator can approve the request. Configure `RESEND_API_KEY` and a verified `RESEND_FROM_EMAIL`.
+- Registration phone verification uses Firebase Phone Authentication and its reCAPTCHA/quota controls. Requested login tokens and the daily 8 AM IST login code are sent with Twilio; configure `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER`. Login codes are numeric, rate-limited, hashed at rest, and expire no later than midnight IST (request codes expire after 10 minutes).
+- To send the daily token, create a Cloud Scheduler HTTP job for `POST https://YOUR_SERVICE_URL/api/internal/daily-login-codes`, schedule `0 8 * * *` in the `Asia/Kolkata` timezone, and set the `X-Pulse-Daily-Token-Secret` header to the same value as `DAILY_TOKEN_JOB_SECRET` in Secret Manager. Configure this header through a secrets-aware administrative workflow; do not put the value in shell history or source control. The route sends one code to each approved account with a valid phone number. SMS-provider charges apply.
+- An approved user can set a 6-digit PIN from the Home page. Only a scrypt hash is stored; the PIN works until midnight IST on the day it was set. Server sessions expire after one hour or midnight IST, whichever comes first. After midnight, sign in with Google or request a new SMS token.
+- Google sign-in for a registered account is associated with its approved record only when Google supplies a verified matching email. Admin approval and every protected API request are enforced by the server, not just by the login screen.
 
 ## Run locally
 
-Requirements: Node.js 22+, a Firebase project configured as above, and an Upstox developer application for authenticated market data.
+Requirements: Node.js 22+, a Firebase project configured as above, Resend/Twilio credentials for email/requested/daily OTP delivery, and an Upstox developer application for authenticated market data.
 
 1. Copy `.env.example` to `.env`.
 2. Set `APP_SESSION_SECRET` to a random value of at least 32 characters. Generate one locally with:
@@ -42,7 +52,7 @@ Requirements: Node.js 22+, a Firebase project configured as above, and an Upstox
    npm run dev
    ```
 
-5. Open `http://localhost:5173` and create an account or sign in with Google or a verified mobile number. Then use **Connect Upstox**. The Vite server binds to `0.0.0.0`; its startup output includes LAN addresses. To open it from another device, use the PC's LAN IP and port `5173`, allow Node.js through Windows Firewall if prompted, and add that origin to Firebase authorized domains and the Upstox OAuth callback configuration.
+5. Open `http://localhost:5173`, register with a name and verified mobile number, and wait for administrator approval. Configure the admin's Firebase email/phone before approving users. Then sign in with Google, a requested/daily token, or a same-day PIN and use **Connect Upstox**. The Vite server binds to `0.0.0.0`; its startup output includes LAN addresses. To open it from another device, use the PC's LAN IP and port `5173`, allow Node.js through Windows Firewall if prompted, and add that origin to Firebase authorized domains and the Upstox OAuth callback configuration.
 
 The backend listens on port `8787`; Vite proxies `/api` and `/ws` to it. Do not expose port `8787` directly to the internet.
 
@@ -53,7 +63,7 @@ Cloud Run, Cloud Build, Secret Manager, Firestore, and SMS are not guaranteed to
 1. Install/configure `gcloud`, select a billing-enabled Firebase project, and enable the required APIs:
 
    ```powershell
-   gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com firestore.googleapis.com --project YOUR_GCP_PROJECT_ID
+   gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com firestore.googleapis.com cloudscheduler.googleapis.com iamcredentials.googleapis.com --project YOUR_GCP_PROJECT_ID
    ```
 
 2. If the project does not already have a Firestore database, create one in a region near Cloud Run:
@@ -63,7 +73,7 @@ Cloud Run, Cloud Build, Secret Manager, Firestore, and SMS are not guaranteed to
    ```
 
 3. Configure the Cloud Run service identity with the Firestore data-access role (`roles/datastore.user`). In Firebase Authentication, enable Google and Phone and add the eventual Cloud Run domain to the authorized domains.
-4. Create Secret Manager secrets for `APP_SESSION_SECRET` and, when Upstox is configured, `UPSTOX_CLIENT_ID` and `UPSTOX_CLIENT_SECRET`. Grant the Cloud Run service identity access to those secrets. Do not put credentials in the container image or frontend.
+4. Create Secret Manager secrets for `APP_SESSION_SECRET`, `DAILY_TOKEN_JOB_SECRET`, `TWILIO_AUTH_TOKEN`, and `RESEND_API_KEY`, and (when Upstox is configured) `UPSTOX_CLIENT_ID` and `UPSTOX_CLIENT_SECRET`. Set non-secret provider identifiers/sender values such as `TWILIO_ACCOUNT_SID`, `TWILIO_FROM_NUMBER`, and `RESEND_FROM_EMAIL` as server environment variables. Set `FIREBASE_SERVICE_ACCOUNT_ID` to the Cloud Run service identity email so Firebase Admin can sign custom login tokens with IAM. If signing reports a permission error, grant that identity `roles/iam.serviceAccountTokenCreator` on itself. Grant the Cloud Run service identity access to all referenced secrets. Do not put credentials in the container image or frontend.
 5. Deploy from this directory. Replace the Firebase values with the Firebase web app configuration:
 
    ```powershell
@@ -75,8 +85,9 @@ Cloud Run, Cloud Build, Secret Manager, Firestore, and SMS are not guaranteed to
      --max-instances 1 `
      --timeout 3600 `
      --port 8080 `
-     --set-env-vars NODE_ENV=production,FIREBASE_PROJECT_ID=YOUR_GCP_PROJECT_ID,FIREBASE_API_KEY=YOUR_FIREBASE_WEB_API_KEY,FIREBASE_AUTH_DOMAIN=YOUR_FIREBASE_AUTH_DOMAIN,FIREBASE_APP_ID=YOUR_FIREBASE_APP_ID `
-     --set-secrets APP_SESSION_SECRET=pulseoptimus-prime-session-secret:latest
+     --service-account YOUR_RUNTIME_SERVICE_ACCOUNT `
+     --set-env-vars NODE_ENV=production,FIREBASE_PROJECT_ID=YOUR_GCP_PROJECT_ID,FIREBASE_API_KEY=YOUR_FIREBASE_WEB_API_KEY,FIREBASE_AUTH_DOMAIN=YOUR_FIREBASE_AUTH_DOMAIN,FIREBASE_APP_ID=YOUR_FIREBASE_APP_ID,FIREBASE_SERVICE_ACCOUNT_ID=YOUR_RUNTIME_SERVICE_ACCOUNT,TWILIO_ACCOUNT_SID=YOUR_TWILIO_ACCOUNT_SID,TWILIO_FROM_NUMBER=YOUR_TWILIO_FROM_NUMBER,RESEND_FROM_EMAIL=YOUR_VERIFIED_SENDER `
+     --set-secrets APP_SESSION_SECRET=pulseoptimus-prime-session-secret:latest,DAILY_TOKEN_JOB_SECRET=pulseoptimus-daily-token-job-secret:latest,TWILIO_AUTH_TOKEN=twilio-auth-token:latest,RESEND_API_KEY=resend-api-key:latest
    ```
 
    `FIREBASE_MESSAGING_SENDER_ID` is optional. Add the Upstox secrets with `--set-secrets` when configured. Public Cloud Run ingress is required for browser access and OAuth; the app still requires a Firebase-authenticated user.
@@ -96,7 +107,7 @@ Cloud Run, Cloud Build, Secret Manager, Firestore, and SMS are not guaranteed to
    ```
 
    If mapping the requested `pulseoptimus-prime.ai.studio` host, use that final origin instead.
-7. Open the service URL and verify Google and phone sign-in, Firestore checkpoint loading, and Upstox OAuth separately. A configured Firebase project and Cloud Run identity are required; market data additionally requires valid Upstox credentials and permissions.
+7. Configure the Cloud Scheduler job described above and open the service URL to verify registration, email/SMS delivery, admin approval, Google sign-in, requested/daily token sign-in, same-day PIN, Firestore checkpoint loading, and Upstox OAuth separately. A configured Firebase project, OTP delivery providers, and Cloud Run identity are required; market data additionally requires valid Upstox credentials and permissions.
 
 Cloud Run WebSockets reconnect when the 60-minute request limit is reached. The current backend allows one Upstox streaming account per service instance; it is not a multi-broker-account market-data relay.
 
