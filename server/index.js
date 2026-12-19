@@ -14,7 +14,7 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import {
   ADMIN_EMAIL,
   ADMIN_PHONE,
-  hasCurrentPin,
+  hasConfiguredPin,
   indiaDateKey,
   isAdminIdentity,
   isFourDigitLoginCode,
@@ -252,7 +252,7 @@ async function getApprovedAccess(decoded) {
     return {
       record,
       role: "admin",
-      pinConfigured: hasCurrentPin(record),
+      pinConfigured: hasConfiguredPin(record),
     };
   }
 
@@ -289,7 +289,7 @@ async function getApprovedAccess(decoded) {
   return {
     record,
     role: "user",
-    pinConfigured: hasCurrentPin(record),
+    pinConfigured: hasConfiguredPin(record),
   };
 }
 

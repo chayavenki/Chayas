@@ -1234,7 +1234,7 @@ function App() {
             <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => { setAuthMode("signup"); setAuthStage("token"); setLoginError(""); }}>Register</button>
           </div>}
           <h1>{pinStage
-            ? pinSetupRequired ? "Set today's PIN" : "Verify your PIN"
+            ? pinSetupRequired ? "Set your PIN" : "Verify your PIN"
             : tokenRequestStage ? "Request a login token"
               : emailVerificationPending ? "Verify your email"
                 : phoneConfirmation ? "Verify your phone"
@@ -1245,7 +1245,7 @@ function App() {
               ? `Enter the SMS verification code sent to ${phoneNumber}.`
               : pinStage
                 ? pinSetupRequired
-                  ? "Your Google or token sign-in is verified. Create a 6-digit PIN to finish signing in."
+                  ? "Your Google or token sign-in is verified. Set a 6-digit PIN to finish signing in."
                   : "Your Google or token sign-in is verified. Enter your 6-digit PIN to continue."
                 : tokenRequestStage
                   ? "Enter your mobile number and we will send a 4-digit login token."
@@ -1611,14 +1611,14 @@ function PinSetupPanel({ configured, onSaved }: { configured: boolean; onSaved: 
   }
 
   return <section className="panel security-panel">
-    <div className="panel-head"><div><h3>Daily sign-in PIN</h3><span className="panel-subtitle">A 6-digit PIN is required after every Google or 4-digit token sign-in.</span></div><span className={configured ? "paper-pill" : "tag-neutral"}>{configured ? "SET FOR TODAY" : "NOT SET"}</span></div>
+    <div className="panel-head"><div><h3>Sign-in PIN</h3><span className="panel-subtitle">A 6-digit PIN is required after every Google or 4-digit token sign-in.</span></div><span className={configured ? "paper-pill" : "tag-neutral"}>{configured ? "SET" : "NOT SET"}</span></div>
     <form className="pin-form" onSubmit={(event) => void savePin(event)}>
       <label>New PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
       <label>Confirm PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
       <button className="secondary-button" type="submit" disabled={busy}>{busy ? "Saving…" : configured ? "Change PIN" : "Set PIN"}</button>
     </form>
     {error && <div className="auth-error" role="alert">{error}</div>}
-    {saved && <small className="auth-footnote">PIN saved for today. After midnight IST, sign in with Google or a 4-digit token and set today's PIN.</small>}
+    {saved && <small className="auth-footnote">PIN saved. It will be required after each Google or 4-digit token sign-in until you change it.</small>}
   </section>;
 }
 

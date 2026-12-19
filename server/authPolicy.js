@@ -21,10 +21,11 @@ export function isFourDigitLoginCode(value) {
   return typeof value === "string" && /^\d{4}$/.test(value);
 }
 
-export function hasCurrentPin(record, dayKey = indiaDateKey()) {
-  return record?.pinSetDay === dayKey
-    && typeof record.pinSalt === "string"
-    && typeof record.pinHash === "string";
+export function hasConfiguredPin(record) {
+  return typeof record?.pinSalt === "string"
+    && record.pinSalt.length > 0
+    && typeof record.pinHash === "string"
+    && record.pinHash.length > 0;
 }
 
 export function indiaDateKey(now = Date.now()) {

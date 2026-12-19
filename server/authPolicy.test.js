@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   ADMIN_EMAIL,
   ADMIN_PHONE,
-  hasCurrentPin,
+  hasConfiguredPin,
   indiaDateKey,
   isAdminIdentity,
   isFourDigitLoginCode,
@@ -27,17 +27,16 @@ test("admin access requires a verified email or the verified Firebase phone clai
   assert.equal(isAdminIdentity({ email: "other@example.com", phone_number: "+919966691023" }), true);
 });
 
-test("login tokens are exactly four digits and PIN setup is valid for one IST day", () => {
+test("login tokens are exactly four digits and configured PINs persist across days", () => {
   assert.equal(isFourDigitLoginCode("0000"), true);
   assert.equal(isFourDigitLoginCode("1234"), true);
   assert.equal(isFourDigitLoginCode("123"), false);
   assert.equal(isFourDigitLoginCode("12345"), false);
   assert.equal(isFourDigitLoginCode(1234), false);
 
-  const today = "2026-12-20";
-  assert.equal(hasCurrentPin({ pinSetDay: today, pinSalt: "salt", pinHash: "hash" }, today), true);
-  assert.equal(hasCurrentPin({ pinSetDay: "2026-12-19", pinSalt: "salt", pinHash: "hash" }, today), false);
-  assert.equal(hasCurrentPin({ pinSetDay: today, pinSalt: "salt" }, today), false);
+  assert.equal(hasConfiguredPin({ pinSetDay: "2026-12-19", pinSalt: "salt", pinHash: "hash" }), true);
+  assert.equal(hasConfiguredPin({ pinSetDay: "2026-12-20", pinSalt: "salt", pinHash: "hash" }), true);
+  assert.equal(hasConfiguredPin({ pinSetDay: "2026-12-20", pinSalt: "salt" }), false);
 });
 
 test("IST date and midnight boundaries are calculated across UTC dates", () => {
