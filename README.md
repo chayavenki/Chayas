@@ -6,6 +6,7 @@ PulseOptimus Prime is an India-market analysis and paper-trading workspace backe
 
 - Display name: **PulseOptimus Prime**
 - Application/Cloud Run base name: `pulseoptimus-prime`
+- GitHub repository: `chayavenki/Chayas`
 - Requested hosted URL: `https://pulseoptimus-prime.ai.studio/`
 
 The requested URL is controlled by its hosting provider and must be mapped to the deployed service there. Otherwise, use the generated Cloud Run URL. Set `APP_BASE_URL` and `UPSTOX_REDIRECT_URI` to the final public origin.
