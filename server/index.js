@@ -591,7 +591,7 @@ async function serveApi(request, response, url) {
     if (typeof body.message !== "string" || !body.message.trim() || body.message.length > 2_000) {
       return sendJson(response, 400, { error: "Enter a message between 1 and 2,000 characters." });
     }
-    const contextText = typeof body.context === "string" ? body.context.slice(0, 20_000) : "";
+    let contextText = "";\n    if (body.context && typeof body.context === "object") {\n      try {\n        contextText = JSON.stringify(body.context).slice(0, 20_000);\n      } catch {\n        return sendJson(response, 400, { error: "Dashboard context must be valid JSON data." });\n      }\n    } else if (typeof body.context === "string") {\n      contextText = body.context.slice(0, 20_000);\n    }
     const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
     const prompt = [
       "You are the market research assistant inside PulseOptimus Prime, an India-markets dashboard.",
