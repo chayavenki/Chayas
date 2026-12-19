@@ -1,0 +1,1244 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  GoogleAuthProvider,
+  RecaptchaVerifier,
+  onIdTokenChanged,
+  signInWithPhoneNumber,
+  signInWithPopup,
+  signOut,
+  type Auth,
+  type ConfirmationResult,
+} from "firebase/auth";
+import {
+  fmtCompact,
+  fmtPrice,
+  formatTime,
+  getRiskPlan,
+  timeframes,
+  type Candle,
+  type Instrument,
+  type MarketGroup,
+  type OptionLeg,
+  type OptionStrike,
+  type Quote,
+  type Timeframe,
+} from "./market";
+import { initializeFirebaseAuth } from "./firebase";
+import { LiveTickModels, type LiveTickModelSnapshot } from "./models/liveTickModels";
+import {
+  MarketAgentCoordinator,
+  type AgentAnalysis,
+} from "./agents/marketAnalysisAgents";
+
+type Page = "home" | "equity" | "stocks" | "commodity";
+type FeedStatus = "disconnected" | "connecting" | "connected" | "error";
+type Position = {
+  instrumentKey: string;
+  symbol: string;
+  side: "LONG";
+  entry: number;
+  stop: number;
+  target: number;
+  quantity: number;
+  risk: number;
+  automatic: boolean;
+  openedAt: number;
+};
+type Profile = {
+  user_name?: string;
+  user_id?: string;
+  email?: string;
+  broker?: string;
+  exchanges?: string[];
+  products?: string[];
+};
+type AppStatus = {
+  appReady: boolean;
+  authenticated: boolean;
+  user?: { uid: string; email?: string | null; displayName?: string | null };
+  upstoxConnected?: boolean;
+  profile?: Profile;
+  error?: string;
+};
+type FeedOhlc = { interval?: string; high?: unknown; low?: unknown; vol?: unknown };
+type FeedInstrument = {
+  ltpc?: { ltp?: unknown; ltt?: unknown; cp?: unknown };
+  fullFeed?: {
+    marketFF?: { ltpc?: FeedInstrument["ltpc"]; marketOHLC?: { ohlc?: FeedOhlc[] }; vtt?: unknown; oi?: unknown };
+    indexFF?: { ltpc?: FeedInstrument["ltpc"]; marketOHLC?: { ohlc?: FeedOhlc[] } };
+  };
+};
+type StreamMessage = { type: string; status?: FeedStatus; error?: string; currentTs?: unknown; feeds?: Record<string, FeedInstrument> };
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...init?.headers,
+    },
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error ?? `Request failed (${response.status}).`);
+  return result as T;
+}
+
+function frameBucket(time: number, timeframe: Timeframe) {
+  const date = new Date(time);
+  if (timeframe === "1M") return new Date(date.getFullYear(), date.getMonth(), 1).getTime();
+  const duration: Record<Exclude<Timeframe, "1M">, number> = {
+    "5m": 5 * 60_000,
+    "15m": 15 * 60_000,
+    "30m": 30 * 60_000,
+    "1h": 60 * 60_000,
+    "4h": 4 * 60 * 60_000,
+    "1D": 24 * 60 * 60_000,
+  };
+  return Math.floor(time / duration[timeframe as Exclude<Timeframe, "1M">])
+    * duration[timeframe as Exclude<Timeframe, "1M">];
+}
+
+function feedNumber(value: unknown) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function authErrorMessage(error: unknown) {
+  const code = error && typeof error === "object" && "code" in error
+    ? String(error.code)
+    : "";
+  const known: Record<string, string> = {
+    "auth/invalid-phone-number": "Enter a valid phone number in international format, such as +919876543210.",
+    "auth/invalid-verification-code": "That verification code is incorrect. Check the SMS and try again.",
+    "auth/code-expired": "That verification code expired. Request a new one.",
+    "auth/too-many-requests": "Too many attempts. Wait a while before requesting another code.",
+    "auth/popup-blocked": "The Google sign-in popup was blocked. Allow popups and try again.",
+    "auth/popup-closed-by-user": "Google sign-in was closed before it finished.",
+    "auth/operation-not-allowed": "Enable Google and Phone sign-in in Firebase Authentication settings.",
+    "auth/unauthorized-domain": "Add this app's hostname to the authorized domains in Firebase Authentication settings.",
+  };
+  if (known[code]) return known[code];
+  return error instanceof Error ? error.message : "Authentication failed. Try again.";
+}
+
+function App() {
+  const [page, setPage] = useState<Page>("equity");
+  const [firebaseAuth, setFirebaseAuth] = useState<Auth | null>(null);
+  const [status, setStatus] = useState<AppStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [loginError, setLoginError] = useState("");
+  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [verificationCode, setVerificationCode] = useState("");
+  const [phoneConfirmation, setPhoneConfirmation] = useState<ConfirmationResult | null>(null);
+  const [pageError, setPageError] = useState("");
+  const [message, setMessage] = useState("");
+  const [groupInstruments, setGroupInstruments] = useState<Record<MarketGroup, Instrument[]>>({
+    equity: [],
+    stocks: [],
+    commodity: [],
+  });
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [selectedKey, setSelectedKey] = useState("");
+  const [timeframe, setTimeframe] = useState<Timeframe>("5m");
+  const [search, setSearch] = useState("");
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [indexQuotes, setIndexQuotes] = useState<Record<string, Quote>>({});
+  const [modelSnapshot, setModelSnapshot] = useState<LiveTickModelSnapshot | null>(null);
+  const [candles, setCandles] = useState<Candle[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [feedStatus, setFeedStatus] = useState<FeedStatus>("disconnected");
+  const [showChain, setShowChain] = useState(false);
+  const [showConnect, setShowConnect] = useState(false);
+  const [chainExpiry, setChainExpiry] = useState("");
+  const [chainExpiries, setChainExpiries] = useState<string[]>([]);
+  const [chainRows, setChainRows] = useState<OptionStrike[]>([]);
+  const [chainLoading, setChainLoading] = useState(false);
+  const [chainError, setChainError] = useState("");
+  const [riskLimit, setRiskLimit] = useState("");
+  const [dailyLimit, setDailyLimit] = useState("");
+  const [automation, setAutomation] = useState(false);
+  const [positions, setPositions] = useState<Position[]>([]);
+  const [realizedLoss, setRealizedLoss] = useState(0);
+  const socketRef = useRef<WebSocket | null>(null);
+  const reconnectRef = useRef<number | null>(null);
+  const quoteRef = useRef<Quote | null>(null);
+  const indexQuoteRef = useRef<Record<string, Quote>>({});
+  const candlesRef = useRef<Candle[]>(candles);
+  const modelSetRef = useRef(new Map<string, LiveTickModels>());
+  const agentCoordinatorsRef = useRef(new Map<string, MarketAgentCoordinator>());
+  const modelLoadPromisesRef = useRef(new Map<string, Promise<LiveTickModels>>());
+  const modelSavedLabelsRef = useRef(new Map<string, number>());
+  const modelSaveTimersRef = useRef(new Map<string, number>());
+  const modelSavePromisesRef = useRef(new Map<string, Promise<void>>());
+  const modelSaveAttemptAtRef = useRef(new Map<string, number>());
+  const modelStorageStatusRef = useRef(new Map<string, "loading" | "ready" | "unavailable">());
+  const agentAnalysesRef = useRef(new Map<string, AgentAnalysis>());
+  const accountUidRef = useRef("");
+  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+  const [agentAnalysis, setAgentAnalysis] = useState<AgentAnalysis | null>(null);
+  const timeframeRef = useRef(timeframe);
+  const previousAutoTickRef = useRef<{ instrumentKey: string; price: number } | null>(null);
+  indexQuoteRef.current = indexQuotes;
+  quoteRef.current = quote;
+  candlesRef.current = candles;
+  const activeInstrument = useMemo(
+    () => Object.values(groupInstruments).flat().find((item) => item.instrumentKey === selectedKey) ?? null,
+    [groupInstruments, selectedKey],
+  );
+  const activeInstrumentKeyRef = useRef(activeInstrument?.instrumentKey ?? "");
+  activeInstrumentKeyRef.current = activeInstrument?.instrumentKey ?? "";
+  const [modelStorageStatus, setModelStorageStatus] = useState<"loading" | "ready" | "unavailable">("loading");
+  const currentGroup: MarketGroup = page === "stocks" ? "stocks" : page === "commodity" ? "commodity" : "equity";
+  const activeInstruments = groupInstruments[currentGroup];
+  const filteredInstruments = currentGroup === "stocks" && search.trim().length < 2
+    ? []
+    : activeInstruments;
+  const quoteChange = quote?.netChange ?? (
+    quote?.previousClose !== null && quote?.previousClose !== undefined
+      ? quote.lastPrice - quote.previousClose
+      : null
+  );
+  const changePercent = quote?.previousClose && quoteChange !== null
+    ? quoteChange / quote.previousClose * 100
+    : null;
+  const recentForPlan = candles.slice(-20);
+  const price = quote?.lastPrice ?? null;
+  const riskPlan = price !== null ? getRiskPlan(price, candles, "LONG") : null;
+  const support = recentForPlan.length > 0 ? Math.min(...recentForPlan.map((candle) => candle.low)) : null;
+  const resistanceBars = candles.slice(-21, -1);
+  const resistance = resistanceBars.length > 0 ? Math.max(...resistanceBars.map((candle) => candle.high)) : null;
+  const riskConfigured = Number(riskLimit) > 0 && Number(dailyLimit) > 0;
+  const quantity = riskConfigured && riskPlan && activeInstrument
+    ? Math.floor(Math.floor(Number(riskLimit) / riskPlan.riskPerUnit) / activeInstrument.lotSize) * activeInstrument.lotSize
+    : 0;
+  const plannedRisk = riskPlan ? riskPlan.riskPerUnit * quantity : 0;
+  const openRisk = positions.reduce((total, position) => total + position.risk, 0);
+  const dailyGatePass = riskConfigured && realizedLoss + openRisk + plannedRisk <= Number(dailyLimit);
+  const quoteFresh = quote !== null && Date.now() - quote.receivedAt < 60_000;
+  const gates = [
+    { label: "Upstox market feed", pass: feedStatus === "connected" && quoteFresh, note: feedStatus === "connected" && quoteFresh ? `Live tick received ${formatTime(quote?.lastTradeTime ?? quote?.receivedAt ?? null)} IST` : "Waiting for a recent authorized Upstox quote" },
+    { label: "Historical candles", pass: candles.length >= 3, note: `${candles.length} provider candles for ${timeframe}` },
+    { label: "Risk limits configured", pass: riskConfigured, note: riskConfigured ? `₹${Number(riskLimit).toLocaleString("en-IN")} max risk / trade` : "Set a per-trade risk and daily loss cap" },
+    { label: "Position size valid", pass: quantity > 0, note: quantity > 0 ? `${quantity} units at structural stop` : "Needs a valid quote, stop distance and risk limit" },
+    { label: "Daily loss budget", pass: dailyGatePass, note: dailyGatePass ? `₹${Math.max(0, Number(dailyLimit) - realizedLoss - openRisk).toLocaleString("en-IN")} risk budget remains` : "Risk limits are missing or this trade exceeds the cap" },
+  ];
+
+  const loadTickModel = useCallback((instrumentKey: string) => {
+    const existing = modelSetRef.current.get(instrumentKey);
+    if (existing) return Promise.resolve(existing);
+    const pending = modelLoadPromisesRef.current.get(instrumentKey);
+    if (pending) return pending;
+    modelStorageStatusRef.current.set(instrumentKey, "loading");
+    const loading = api<{ state: unknown }>(`/api/model-state?instrumentKey=${encodeURIComponent(instrumentKey)}`)
+      .then(({ state }) => {
+        const model = new LiveTickModels(instrumentKey);
+        if (state !== null) model.restoreState(state);
+        modelSetRef.current.set(instrumentKey, model);
+        modelSavedLabelsRef.current.set(instrumentKey, model.snapshot().labeledSamples);
+        modelStorageStatusRef.current.set(instrumentKey, "ready");
+        if (activeInstrumentKeyRef.current === instrumentKey) setModelStorageStatus("ready");
+        return model;
+      })
+      .catch((error: unknown) => {
+        const model = new LiveTickModels(instrumentKey);
+        modelSetRef.current.set(instrumentKey, model);
+        modelSavedLabelsRef.current.set(instrumentKey, 0);
+        modelStorageStatusRef.current.set(instrumentKey, "unavailable");
+        if (activeInstrumentKeyRef.current === instrumentKey) setModelStorageStatus("unavailable");
+        setPageError(`Could not load this instrument's saved model state. Starting a fresh session; persistence is unavailable. ${error instanceof Error ? error.message : ""}`.trim());
+        return model;
+      });
+    modelLoadPromisesRef.current.set(instrumentKey, loading);
+    return loading;
+  }, []);
+
+  const saveTickModel = useCallback(async (instrumentKey: string, model: LiveTickModels) => {
+    const pending = modelSavePromisesRef.current.get(instrumentKey);
+    if (pending) await pending;
+    const state = model.exportState();
+    const write = api("/api/model-state?instrumentKey=" + encodeURIComponent(instrumentKey), {
+      method: "PUT",
+      body: JSON.stringify({ instrumentKey, state }),
+    }).then(() => {
+      modelSavedLabelsRef.current.set(instrumentKey, state.labeledSamples);
+      modelStorageStatusRef.current.set(instrumentKey, "ready");
+      modelSaveAttemptAtRef.current.delete(instrumentKey);
+      if (activeInstrumentKeyRef.current === instrumentKey) setModelStorageStatus("ready");
+    });
+    modelSavePromisesRef.current.set(instrumentKey, write);
+    try {
+      await write;
+    } finally {
+      if (modelSavePromisesRef.current.get(instrumentKey) === write) {
+        modelSavePromisesRef.current.delete(instrumentKey);
+      }
+    }
+  }, []);
+
+  const scheduleModelSave = useCallback((instrumentKey: string, model: LiveTickModels) => {
+    const snapshot = model.snapshot();
+    const savedLabels = modelSavedLabelsRef.current.get(instrumentKey) ?? 0;
+    const lastAttempt = modelSaveAttemptAtRef.current.get(instrumentKey) ?? 0;
+    if (snapshot.labeledSamples - savedLabels < 25
+      || modelSaveTimersRef.current.has(instrumentKey)
+      || modelSavePromisesRef.current.has(instrumentKey)
+      || Date.now() - lastAttempt < 60_000) return;
+    const timer = window.setTimeout(() => {
+      modelSaveTimersRef.current.delete(instrumentKey);
+      modelSaveAttemptAtRef.current.set(instrumentKey, Date.now());
+      void saveTickModel(instrumentKey, model).catch((error: unknown) => {
+          modelStorageStatusRef.current.set(instrumentKey, "unavailable");
+          if (activeInstrumentKeyRef.current === instrumentKey) setModelStorageStatus("unavailable");
+          setPageError(`Could not save trained model data to Firestore. ${error instanceof Error ? error.message : "Check database configuration."}`);
+        });
+    }, 3_000);
+    modelSaveTimersRef.current.set(instrumentKey, timer);
+  }, [saveTickModel]);
+
+  const flushModelCheckpoints = useCallback(async () => {
+    for (const timer of modelSaveTimersRef.current.values()) window.clearTimeout(timer);
+    modelSaveTimersRef.current.clear();
+    await Promise.all([...modelSetRef.current.entries()].map(async ([instrumentKey, model]) => {
+      try {
+        await saveTickModel(instrumentKey, model);
+      } catch (error) {
+        setPageError(`Could not persist ${instrumentKey} model state before account change. ${error instanceof Error ? error.message : ""}`.trim());
+      }
+    }));
+  }, [saveTickModel]);
+
+  const clearAccountState = useCallback(() => {
+    socketRef.current?.close();
+    socketRef.current = null;
+    for (const timer of modelSaveTimersRef.current.values()) window.clearTimeout(timer);
+    modelSaveTimersRef.current.clear();
+    modelSavePromisesRef.current.clear();
+    modelSaveAttemptAtRef.current.clear();
+    modelSetRef.current.clear();
+    modelLoadPromisesRef.current.clear();
+    modelSavedLabelsRef.current.clear();
+    modelStorageStatusRef.current.clear();
+    agentCoordinatorsRef.current.clear();
+    agentAnalysesRef.current.clear();
+    quoteRef.current = null;
+    indexQuoteRef.current = {};
+    setQuote(null);
+    setIndexQuotes({});
+    setCandles([]);
+    setPositions([]);
+    setRealizedLoss(0);
+    setAutomation(false);
+    setModelSnapshot(null);
+    setAgentAnalysis(null);
+    setModelStorageStatus("loading");
+    setFeedStatus("disconnected");
+    setStatus({ appReady: true, authenticated: false });
+    previousAutoTickRef.current = null;
+  }, []);
+
+  const refreshStatus = useCallback(async () => {
+    setStatusLoading(true);
+    try {
+      const current = await api<AppStatus>("/api/status");
+      setStatus(current);
+      setPageError("");
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not load server status.");
+    } finally {
+      setStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStatus();
+    const query = new URLSearchParams(window.location.search);
+    if (query.has("connected")) setMessage("Upstox connected. Loading account and market data.");
+    if (query.has("connection_error")) setMessage("Upstox authorization was cancelled or failed. Try connecting again.");
+    if (query.has("connected") || query.has("connection_error")) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    let disposed = false;
+    void initializeFirebaseAuth()
+      .then((auth) => {
+        if (!disposed) setFirebaseAuth(auth);
+      })
+      .catch((error: unknown) => {
+        if (!disposed) setPageError(error instanceof Error ? error.message : "Could not load authentication configuration.");
+      });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseAuth) return;
+    const unsubscribe = onIdTokenChanged(firebaseAuth, async (user) => {
+      setAuthBusy(true);
+      setLoginError("");
+      try {
+        if (!user) {
+          if (accountUidRef.current) {
+            await flushModelCheckpoints();
+            accountUidRef.current = "";
+            clearAccountState();
+          }
+          await api("/api/logout", { method: "POST" });
+        } else {
+          const previousUid = accountUidRef.current || status?.user?.uid || "";
+          if (previousUid && previousUid !== user.uid) {
+            await flushModelCheckpoints();
+            clearAccountState();
+          }
+          accountUidRef.current = user.uid;
+          const idToken = await user.getIdToken();
+          await api("/api/auth/session", { method: "POST", body: JSON.stringify({ idToken }) });
+        }
+        await refreshStatus();
+      } catch (error) {
+        setLoginError(error instanceof Error ? error.message : "Could not synchronize the account session.");
+      } finally {
+        setAuthBusy(false);
+      }
+    });
+    return unsubscribe;
+  }, [clearAccountState, firebaseAuth, flushModelCheckpoints, refreshStatus, status?.user?.uid]);
+
+  useEffect(() => {
+    timeframeRef.current = timeframe;
+  }, [timeframe]);
+
+  useEffect(() => {
+    setModelSnapshot(activeInstrument
+      ? modelSetRef.current.get(activeInstrument.instrumentKey)?.snapshot() ?? null
+      : null);
+    setAgentAnalysis(activeInstrument
+      ? agentAnalysesRef.current.get(activeInstrument.instrumentKey) ?? null
+      : null);
+    setModelStorageStatus(activeInstrument
+      ? modelStorageStatusRef.current.get(activeInstrument.instrumentKey) ?? "loading"
+      : "loading");
+  }, [activeInstrument?.instrumentKey]);
+
+  useEffect(() => {
+    if (!status?.authenticated) return;
+    const trimmedSearch = search.trim();
+    if (currentGroup === "stocks" && trimmedSearch.length < 2) {
+      setGroupInstruments((current) => ({ ...current, stocks: [] }));
+      setCatalogLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const delay = currentGroup === "stocks" ? 300 : 0;
+    setCatalogLoading(true);
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ group: currentGroup });
+      if (currentGroup === "stocks") params.set("q", trimmedSearch);
+      void api<{ instruments: Instrument[] }>(`/api/instruments?${params}`, { signal: controller.signal })
+        .then(({ instruments }) => {
+          setGroupInstruments((current) => ({ ...current, [currentGroup]: instruments }));
+          setPageError("");
+          if (instruments.length > 0 && !instruments.some((item) => item.instrumentKey === selectedKey)) {
+            setSelectedKey(instruments[0].instrumentKey);
+          }
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          setPageError(error instanceof Error ? error.message : "Could not load the Upstox instrument master.");
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setCatalogLoading(false);
+        });
+    }, delay);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [currentGroup, search, selectedKey, status?.authenticated]);
+
+  useEffect(() => {
+    setQuote(null);
+    quoteRef.current = null;
+    setCandles([]);
+    if (!status?.upstoxConnected || !activeInstrument) return;
+    const controller = new AbortController();
+    const loadQuote = () => api<{ quotes: Record<string, Quote> }>(
+      `/api/quotes?keys=${encodeURIComponent(activeInstrument.instrumentKey)}`,
+      { signal: controller.signal },
+    ).then((result) => {
+      const next = result.quotes[activeInstrument.instrumentKey];
+      if (next) {
+        setQuote(next);
+        quoteRef.current = next;
+      } else {
+        setPageError("Upstox returned no quote for the selected instrument.");
+      }
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setPageError(error instanceof Error ? error.message : "Could not load quote.");
+    });
+    void loadQuote();
+    const timer = window.setInterval(loadQuote, 15_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [activeInstrument, status?.upstoxConnected]);
+
+  useEffect(() => {
+    const indexes = groupInstruments.equity;
+    if (!status?.upstoxConnected || indexes.length === 0) return;
+    const controller = new AbortController();
+    const loadIndexQuotes = () => api<{ quotes: Record<string, Quote> }>(
+      `/api/quotes?keys=${encodeURIComponent(indexes.map((item) => item.instrumentKey).join(","))}`,
+      { signal: controller.signal },
+    ).then((result) => {
+      setIndexQuotes(result.quotes);
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setPageError(error instanceof Error ? error.message : "Could not load index quotes.");
+    });
+    void loadIndexQuotes();
+    const timer = window.setInterval(loadIndexQuotes, 15_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [groupInstruments.equity, status?.upstoxConnected]);
+
+  useEffect(() => {
+    if (!status?.upstoxConnected || !activeInstrument) {
+      setHistoryLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setHistoryLoading(true);
+    const params = new URLSearchParams({
+      instrumentKey: activeInstrument.instrumentKey,
+      timeframe,
+    });
+    void api<{ candles: Candle[] }>(`/api/candles?${params}`, { signal: controller.signal })
+      .then(({ candles: loaded }) => {
+        setCandles(loaded);
+        setPageError("");
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setCandles([]);
+          setPageError(error instanceof Error ? error.message : "Could not load historical candles.");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setHistoryLoading(false);
+      });
+    return () => controller.abort();
+  }, [activeInstrument, timeframe, status?.upstoxConnected]);
+
+  useEffect(() => {
+    if (!status?.upstoxConnected || !activeInstrument) {
+      setFeedStatus("disconnected");
+      return;
+    }
+    let disposed = false;
+    let retryDelay = 1000;
+    const connect = () => {
+      if (disposed) return;
+      setFeedStatus("connecting");
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      socketRef.current = socket;
+      socket.onopen = async () => {
+        retryDelay = 1000;
+        const keys = [...new Set([...groupInstruments.equity.map((item) => item.instrumentKey), activeInstrument.instrumentKey])];
+        try {
+          await Promise.all(keys.map((key) => loadTickModel(key)));
+          if (disposed || socket.readyState !== WebSocket.OPEN) return;
+          socket.send(JSON.stringify({ type: "subscribe", keys }));
+        } catch (error) {
+          setFeedStatus("error");
+          setPageError(error instanceof Error ? error.message : "Could not initialize persisted model state.");
+          socket.close();
+        }
+      };
+      socket.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data) as StreamMessage;
+          if (message.type === "status") {
+            setFeedStatus(message.status ?? "connecting");
+            return;
+          }
+          if (message.type === "error") {
+            setFeedStatus("error");
+            setPageError(message.error ?? "Upstox market feed error.");
+            return;
+          }
+          if (message.type !== "feed") return;
+          const currentTs = feedNumber(message.currentTs);
+          for (const [instrumentKey, data] of Object.entries(message.feeds ?? {})) {
+            const marketFeed = data?.fullFeed?.marketFF;
+            const full = marketFeed ?? data?.fullFeed?.indexFF;
+            const ltpc = data?.ltpc ?? full?.ltpc;
+            const lastPrice = feedNumber(ltpc?.ltp);
+            if (lastPrice === null) continue;
+            const tradeTs = feedNumber(ltpc?.ltt);
+            const tickTime = currentTs !== null
+              ? (currentTs > 1e14 ? currentTs / 1e6 : currentTs)
+              : tradeTs !== null ? (tradeTs > 1e14 ? tradeTs / 1e6 : tradeTs) : Date.now();
+            const tickModel = modelSetRef.current.get(instrumentKey) ?? new LiveTickModels(instrumentKey);
+            modelSetRef.current.set(instrumentKey, tickModel);
+            const model = tickModel.observe(lastPrice, tickTime);
+            scheduleModelSave(instrumentKey, tickModel);
+            if (instrumentKey === activeInstrument.instrumentKey) setModelSnapshot(model);
+            const previous = instrumentKey === activeInstrument.instrumentKey
+              ? quoteRef.current
+              : indexQuoteRef.current[instrumentKey];
+            const previousClose = feedNumber(ltpc?.cp) ?? previous?.previousClose ?? null;
+            const dayOhlc = full?.marketOHLC?.ohlc?.find((item) => item.interval?.toLowerCase() === "1d");
+            const nextQuote: Quote = {
+              instrumentKey,
+              lastPrice,
+              previousClose,
+              netChange: previousClose === null ? null : lastPrice - previousClose,
+              volume: feedNumber(marketFeed?.vtt) ?? feedNumber(dayOhlc?.vol) ?? previous?.volume ?? null,
+              openInterest: feedNumber(marketFeed?.oi) ?? previous?.openInterest ?? null,
+              previousOpenInterest: previous?.previousOpenInterest ?? null,
+              high: feedNumber(dayOhlc?.high) ?? previous?.high ?? null,
+              low: feedNumber(dayOhlc?.low) ?? previous?.low ?? null,
+              lastTradeTime: tradeTs !== null ? (tradeTs > 1e14 ? tradeTs / 1e6 : tradeTs) : tickTime,
+              receivedAt: Date.now(),
+            };
+            let coordinator = agentCoordinatorsRef.current.get(instrumentKey);
+            if (!coordinator) {
+              coordinator = new MarketAgentCoordinator();
+              agentCoordinatorsRef.current.set(instrumentKey, coordinator);
+            }
+            const contextCandles = instrumentKey === activeInstrument.instrumentKey ? candlesRef.current : [];
+            void coordinator.analyze({
+              instrumentKey,
+              price: lastPrice,
+              time: tickTime,
+              candles: [...contextCandles],
+              quote: nextQuote,
+              model,
+            }, (analysis) => {
+              agentAnalysesRef.current.set(instrumentKey, analysis);
+              if (instrumentKey === activeInstrument.instrumentKey) setAgentAnalysis(analysis);
+            });
+            if (instrumentKey === activeInstrument.instrumentKey) {
+              quoteRef.current = nextQuote;
+              setQuote(nextQuote);
+              const tickBucket = frameBucket(tickTime, timeframeRef.current);
+              setCandles((current) => {
+                if (current.length === 0) return current;
+                const last = current[current.length - 1];
+                const lastBucket = frameBucket(last.time, timeframeRef.current);
+                if (tickBucket < lastBucket) return current;
+                const updated: Candle = tickBucket === lastBucket
+                  ? { ...last, high: Math.max(last.high, lastPrice), low: Math.min(last.low, lastPrice), close: lastPrice, oi: nextQuote.openInterest ?? last.oi }
+                  : { time: tickBucket, open: lastPrice, high: lastPrice, low: lastPrice, close: lastPrice, volume: 0, oi: nextQuote.openInterest ?? 0 };
+                return tickBucket === lastBucket ? [...current.slice(0, -1), updated] : [...current, updated];
+              });
+            }
+            if (groupInstruments.equity.some((item) => item.instrumentKey === instrumentKey)) {
+              setIndexQuotes((current) => ({ ...current, [instrumentKey]: nextQuote }));
+            }
+          }
+        } catch {
+          setFeedStatus("error");
+          setPageError("Received an invalid market-feed message.");
+        }
+      };
+      socket.onerror = () => setFeedStatus("error");
+      socket.onclose = () => {
+        if (socketRef.current === socket) socketRef.current = null;
+        if (!disposed) {
+          setFeedStatus("disconnected");
+          reconnectRef.current = window.setTimeout(connect, retryDelay);
+          retryDelay = Math.min(30_000, retryDelay * 2);
+        }
+      };
+    };
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectRef.current !== null) window.clearTimeout(reconnectRef.current);
+      socketRef.current?.close();
+      socketRef.current = null;
+    };
+  }, [activeInstrument, groupInstruments.equity, loadTickModel, scheduleModelSave, status?.upstoxConnected]);
+
+  useEffect(() => {
+    if (!showChain || !activeInstrument || !status?.upstoxConnected) return;
+    const controller = new AbortController();
+    setChainLoading(true);
+    setChainError("");
+    const params = new URLSearchParams({ instrumentKey: activeInstrument.instrumentKey });
+    if (chainExpiry) params.set("expiry", chainExpiry);
+    const loadChain = () => api<{ strikes: OptionStrike[]; expiry: string; expiries: string[] }>(`/api/option-chain?${params}`, { signal: controller.signal })
+      .then(({ strikes, expiry, expiries }) => {
+        setChainRows(strikes);
+        setChainExpiries(expiries);
+        if (expiry !== chainExpiry) setChainExpiry(expiry);
+        setChainError("");
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setChainRows([]);
+          setChainError(error instanceof Error ? error.message : "Could not load the option chain.");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setChainLoading(false);
+      });
+    void loadChain();
+    const timer = window.setInterval(loadChain, 15_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [activeInstrument, chainExpiry, showChain, status?.upstoxConnected]);
+
+  useEffect(() => {
+    setChainExpiry("");
+    setChainExpiries([]);
+  }, [activeInstrument?.instrumentKey]);
+
+  useEffect(() => {
+    if (!quote || !activeInstrument || quote.instrumentKey !== activeInstrument.instrumentKey) return;
+    const previousTick = previousAutoTickRef.current;
+    previousAutoTickRef.current = { instrumentKey: quote.instrumentKey, price: quote.lastPrice };
+    if (!automation || !riskConfigured || !dailyGatePass || !riskPlan || quantity < 1
+      || resistance === null || !previousTick || previousTick.instrumentKey !== quote.instrumentKey
+      || previousTick.price >= resistance || quote.lastPrice <= resistance
+      || feedStatus !== "connected" || !quoteFresh) return;
+    if (positions.some((position) => position.instrumentKey === activeInstrument.instrumentKey)) return;
+    setPositions((current) => [...current, {
+      instrumentKey: activeInstrument.instrumentKey,
+      symbol: activeInstrument.symbol,
+      side: "LONG",
+      entry: quote.lastPrice,
+      stop: riskPlan.stop,
+      target: riskPlan.target,
+      quantity,
+      risk: plannedRisk,
+      automatic: true,
+      openedAt: Date.now(),
+    }]);
+    setMessage("Auto paper position opened on a live-price breakout after risk checks. No broker order was sent.");
+  }, [activeInstrument, automation, dailyGatePass, feedStatus, plannedRisk, quantity, quote, quoteFresh, resistance, riskConfigured, riskPlan]);
+
+  useEffect(() => {
+    if (!quote || !activeInstrument) return;
+    const exits = positions.filter((position) => position.instrumentKey === activeInstrument.instrumentKey
+      && (quote.lastPrice <= position.stop || quote.lastPrice >= position.target));
+    if (exits.length === 0) return;
+    const exitKeys = new Set(exits.map((position) => position.instrumentKey));
+    setPositions((current) => current.filter((position) => !exitKeys.has(position.instrumentKey)));
+    setRealizedLoss((current) => current + exits.reduce((total, position) => {
+      const pnl = (quote.lastPrice - position.entry) * position.quantity;
+      return total + Math.max(0, -pnl);
+    }, 0));
+    setMessage("Paper position exited at its configured stop or target using the latest Upstox quote.");
+  }, [activeInstrument, positions, quote]);
+
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  function choosePage(next: Page) {
+    setPage(next);
+    setSearch("");
+  }
+
+  async function signInWithGoogle() {
+    if (!firebaseAuth) {
+      setLoginError("Firebase authentication is not configured for this deployment.");
+      return;
+    }
+    setAuthBusy(true);
+    setLoginError("");
+    try {
+      await signInWithPopup(firebaseAuth, new GoogleAuthProvider());
+    } catch (error) {
+      setLoginError(authErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function requestPhoneCode(event: React.FormEvent) {
+    event.preventDefault();
+    if (!firebaseAuth) {
+      setLoginError("Firebase authentication is not configured for this deployment.");
+      return;
+    }
+    setAuthBusy(true);
+    setLoginError("");
+    try {
+      const phone = phoneNumber.trim();
+      if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
+        throw new Error("Enter a valid phone number in international format, such as +919876543210.");
+      }
+      const verifier = recaptchaVerifierRef.current
+        ?? new RecaptchaVerifier(firebaseAuth, "phone-recaptcha", { size: "invisible" });
+      recaptchaVerifierRef.current = verifier;
+      const confirmation = await signInWithPhoneNumber(firebaseAuth, phone, verifier);
+      setPhoneConfirmation(confirmation);
+      setVerificationCode("");
+    } catch (error) {
+      setLoginError(authErrorMessage(error));
+      recaptchaVerifierRef.current?.clear();
+      recaptchaVerifierRef.current = null;
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function confirmPhoneCode(event: React.FormEvent) {
+    event.preventDefault();
+    if (!phoneConfirmation) return;
+    setAuthBusy(true);
+    setLoginError("");
+    try {
+      await phoneConfirmation.confirm(verificationCode.trim());
+      setPhoneConfirmation(null);
+      setVerificationCode("");
+    } catch (error) {
+      setLoginError(authErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function logout() {
+    try {
+      await Promise.all([...modelSetRef.current.entries()].map(async ([instrumentKey, model]) => {
+        try {
+          await saveTickModel(instrumentKey, model);
+        } catch (error) {
+          setPageError(`Could not persist ${instrumentKey} model state before sign out. ${error instanceof Error ? error.message : ""}`.trim());
+        }
+      }));
+      for (const timer of modelSaveTimersRef.current.values()) window.clearTimeout(timer);
+      modelSaveTimersRef.current.clear();
+      accountUidRef.current = "";
+      await api("/api/logout", { method: "POST" });
+      if (firebaseAuth) await signOut(firebaseAuth);
+      clearAccountState();
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not sign out.");
+    }
+  }
+
+  function openPaperPosition() {
+    if (!riskConfigured || quantity < 1 || !dailyGatePass || !riskPlan || !price || !activeInstrument
+      || !quoteFresh || feedStatus !== "connected") {
+      setMessage("Paper order blocked. Confirm live data, candles and all risk limits first.");
+      return;
+    }
+    if (positions.some((position) => position.instrumentKey === activeInstrument.instrumentKey)) {
+      setMessage("A paper position for this instrument is already open.");
+      return;
+    }
+    setPositions((current) => [...current, {
+      instrumentKey: activeInstrument.instrumentKey,
+      symbol: activeInstrument.symbol,
+      side: "LONG",
+      entry: price,
+      stop: riskPlan.stop,
+      target: riskPlan.target,
+      quantity,
+      risk: plannedRisk,
+      automatic: false,
+      openedAt: Date.now(),
+    }]);
+    setMessage("Paper position opened from the current Upstox quote. No broker order was sent.");
+  }
+
+  function closePosition(position: Position) {
+    const closingPrice = quote?.instrumentKey === position.instrumentKey ? quote.lastPrice : position.entry;
+    const pnl = (closingPrice - position.entry) * position.quantity;
+    setRealizedLoss((current) => current + Math.max(0, -pnl));
+    setPositions((current) => current.filter((item) => item.instrumentKey !== position.instrumentKey));
+    setMessage(`Paper ${position.symbol} position closed at ${fmtPrice(closingPrice)}.`);
+  }
+
+  if (statusLoading && status === null) {
+    return <GatePage title="Connecting to PulseOptimus Prime" detail="Checking private workspace configuration…" />;
+  }
+  if (!status?.appReady) {
+    return <GatePage title="Workspace setup required" detail={status?.error ?? pageError ?? "Configure the server environment before continuing."} />;
+  }
+  if (!status.authenticated) {
+    return (
+      <div className="auth-page">
+        <section className="auth-card">
+          <div className="brand auth-brand"><div className="brand-mark">P</div><div><strong>PulseOptimus</strong><small>PRIME · INDIA MARKETS</small></div></div>
+          <div className="auth-mode" role="tablist" aria-label="Account action">
+            <button type="button" role="tab" aria-selected={authMode === "signin"} className={authMode === "signin" ? "active" : ""} onClick={() => setAuthMode("signin")}>Sign in</button>
+            <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => setAuthMode("signup")}>Create account</button>
+          </div>
+          <h1>{phoneConfirmation ? "Verify your phone" : authMode === "signup" ? "Create your account" : "Welcome back"}</h1>
+          <p>{phoneConfirmation
+            ? `Enter the SMS verification code sent to ${phoneNumber}.`
+            : "Continue securely with Google or verify your mobile number. New provider sign-ins create an account automatically."}</p>
+          {!firebaseAuth && <div className="auth-error" role="alert">{pageError || "Firebase authentication configuration is missing or still loading. Configure the Firebase environment values and refresh."}</div>}
+          {loginError && <div className="auth-error" role="alert">{loginError}</div>}
+          {phoneConfirmation ? (
+            <form onSubmit={(event) => void confirmPhoneCode(event)}>
+              <label>SMS verification code<input inputMode="numeric" autoComplete="one-time-code" value={verificationCode} onChange={(event) => setVerificationCode(event.target.value)} required minLength={4} maxLength={8} /></label>
+              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : "Verify and continue"}</button>
+              <button className="auth-link" type="button" onClick={() => { setPhoneConfirmation(null); setVerificationCode(""); }}>Use a different number</button>
+            </form>
+          ) : (
+            <>
+              <button className="google-button" type="button" onClick={() => void signInWithGoogle()} disabled={authBusy || !firebaseAuth}><span aria-hidden="true">G</span>{authBusy ? "Connecting…" : "Continue with Google"}</button>
+              <div className="auth-divider"><span>or use mobile</span></div>
+              <form onSubmit={(event) => void requestPhoneCode(event)}>
+                <label>Mobile number<input type="tel" autoComplete="tel" placeholder="+919876543210" value={phoneNumber} onChange={(event) => setPhoneNumber(event.target.value)} required /></label>
+                <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Sending code…" : "Send verification code"}</button>
+              </form>
+            </>
+          )}
+          <div id="phone-recaptcha" />
+          <small className="auth-footnote">Phone authentication uses Firebase SMS verification and reCAPTCHA. Standard provider terms and quotas apply.</small>
+        </section>
+      </div>
+    );
+  }
+
+  const currentPageTitle = page === "home" ? "Overview" : page === "equity" ? "Equity Indices" : page === "stocks" ? "Index Stocks" : "Commodities";
+  const liveBadge = status.upstoxConnected && feedStatus === "connected" ? "LIVE · UPSTOX" : status.upstoxConnected ? "UPSTOX · CONNECTING" : "NOT CONNECTED";
+  const canOpenOptions = currentGroup !== "commodity";
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand"><div className="brand-mark">P</div><div><strong>PulseOptimus</strong><small>PRIME · INDIA MARKETS</small></div></div>
+        <div className="side-label">WORKSPACE</div>
+        <nav className="main-nav" aria-label="Main navigation">
+          <NavButton active={page === "home"} icon="⌂" label="Home" onClick={() => choosePage("home")} />
+          <NavButton active={page === "equity"} icon="◫" label="Equity" onClick={() => choosePage("equity")} />
+          <NavButton active={page === "stocks"} icon="▤" label="Index Stocks" onClick={() => choosePage("stocks")} />
+          <NavButton active={page === "commodity"} icon="◇" label="Commodity" onClick={() => choosePage("commodity")} />
+        </nav>
+        <div className="side-market-title"><span>INDEX WATCH</span></div>
+        <div className="watchlist">
+          {groupInstruments.equity.map((item) => (
+            <button className={`watch-item ${selectedKey === item.instrumentKey ? "selected" : ""}`} key={item.instrumentKey} onClick={() => { setSelectedKey(item.instrumentKey); setPage("equity"); }}>
+              <span><b>{item.symbol}</b><small>{item.name}</small></span>
+            </button>
+          ))}
+          {groupInstruments.equity.length === 0 && <small className="watch-empty">{status.upstoxConnected ? "Loading instruments…" : "Connect Upstox to view instruments."}</small>}
+        </div>
+        <div className="sidebar-spacer" />
+        <div className="account-mini">
+          <div className="avatar">{(status.profile?.user_name ?? status.user?.displayName ?? status.user?.email ?? "A").slice(0, 1).toUpperCase()}</div><div><b>{status.profile?.user_name ?? status.user?.displayName ?? status.user?.email ?? "Account"}</b><small>{status.upstoxConnected ? "Upstox connected" : "Upstox disconnected"}</small></div><span className={`status-dot ${status.upstoxConnected ? "online" : ""}`} />
+        </div>
+        <button className="sidebar-logout" onClick={() => void logout()}>Sign out</button>
+        <div className="sidebar-foot">Live provider data · Paper only</div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{currentPageTitle}</strong></div>
+          <div className="top-actions">
+            <span className={`feed-pill ${feedStatus === "connected" ? "feed-live" : ""}`}><i /> {liveBadge}</span>
+            <span className="market-time">{new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date())} IST</span>
+            <button className="connect-button" onClick={() => setShowConnect(true)}>{status.upstoxConnected ? "Account details" : "Connect Upstox"} <span>↗</span></button>
+          </div>
+        </header>
+
+        <div className="notice"><span>ⓘ</span><div><b>Real provider data only.</b> Missing quotes, candles, option chain or constituents remain unavailable; this app does not fill gaps with sample data. Paper trading only.</div><button onClick={() => setShowConnect(true)}>Connection</button></div>
+        {pageError && <div className="page-error" role="alert">{pageError}<button onClick={() => setPageError("")} aria-label="Dismiss error">×</button></div>}
+
+        {page === "home" ? (
+          <HomePage
+            status={status}
+            positions={positions}
+            instruments={groupInstruments.equity}
+            quotes={indexQuotes}
+            onConnect={() => setShowConnect(true)}
+            onNavigate={choosePage}
+          />
+        ) : (
+          <div className="content">
+            <div className="page-heading">
+              <div><div className="eyebrow">{page === "equity" ? "UPSTOX · INDEX DATA" : page === "stocks" ? "UPSTOX · NSE / BSE EQUITY" : "UPSTOX · MCX FUTURES"}</div><h1>{currentPageTitle}</h1><p>Live quotes and historical candles from your authorized Upstox account.</p></div>
+              <div className="heading-actions">
+                <button className="secondary-button" disabled={!canOpenOptions || !status.upstoxConnected || !activeInstrument} aria-label="Open real-time option chain" onClick={() => setShowChain(true)}>▦ <span>Option chain</span></button>
+                <button className="secondary-button" onClick={() => void refreshStatus()}>↻ <span>Refresh</span></button>
+              </div>
+            </div>
+
+            <section className="instrument-strip" aria-label="Instruments">
+              {page === "stocks" && <label className="instrument-search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search Indian stocks" aria-label="Search Indian stocks" /></label>}
+              {filteredInstruments.map((item) => <InstrumentCard key={item.instrumentKey} item={item} active={selectedKey === item.instrumentKey} onClick={() => setSelectedKey(item.instrumentKey)} quote={quote?.instrumentKey === item.instrumentKey ? quote : indexQuotes[item.instrumentKey] ?? null} />)}
+              {catalogLoading && <span className="empty-search">Loading Upstox instruments…</span>}
+              {!catalogLoading && filteredInstruments.length === 0 && <span className="empty-search">{page === "stocks" && search.trim().length < 2 ? "Enter at least 2 letters to search the current instrument master." : "No matching instruments returned by Upstox."}</span>}
+            </section>
+
+            <section className="instrument-summary">
+              <div className="instrument-title">
+                <div className="symbol-badge">{activeInstrument?.symbol.slice(0, 2) ?? "—"}</div>
+                <div><h2>{activeInstrument?.name ?? "Select an instrument"}</h2><span>{activeInstrument?.symbol ?? "—"} <i className="bullet" /> {activeInstrument?.exchange ?? "—"}</span></div>
+              </div>
+              <div className="quote">
+                <strong>{quote ? `₹${fmtPrice(quote.lastPrice)}` : "—"}</strong>
+                <span className={quoteChange === null ? "muted" : quoteChange >= 0 ? "positive" : "negative"}>
+                  {quoteChange === null ? "Quote unavailable" : `${quoteChange >= 0 ? "▲" : "▼"} ₹${fmtPrice(Math.abs(quoteChange))} (${changePercent?.toFixed(2) ?? "—"}%)`}
+                </span>
+              </div>
+              <div className="quote-stats">
+                <Stat label="DAY HIGH" value={quote?.high === null || quote?.high === undefined ? "—" : `₹${fmtPrice(quote.high)}`} />
+                <Stat label="DAY LOW" value={quote?.low === null || quote?.low === undefined ? "—" : `₹${fmtPrice(quote.low)}`} />
+                <Stat label="OPEN INTEREST Δ" value={quote?.openInterest !== null && quote?.openInterest !== undefined && quote.previousOpenInterest !== null ? fmtCompact(quote.openInterest - quote.previousOpenInterest) : "—"} />
+                <Stat label="VOLUME" value={quote?.volume === null || quote?.volume === undefined ? "—" : fmtCompact(quote.volume)} />
+              </div>
+            </section>
+
+            <div className="dashboard-grid">
+              <section className="panel chart-panel">
+                <div className="panel-head"><div><h3>Price action</h3><span className="panel-subtitle">Upstox candles · tick-updated when streaming is active <i className={`pulse-dot ${feedStatus === "connected" ? "pulse-live" : ""}`} /> {feedStatus}</span></div><div className="timeframes">{timeframes.map((frame) => <button key={frame} className={timeframe === frame ? "active" : ""} onClick={() => setTimeframe(frame)}>{frame}</button>)}</div></div>
+                {historyLoading ? <div className="chart-empty">Loading historical candles from Upstox…</div> : candles.length > 0 ? <PriceChart candles={candles} timeframe={timeframe} /> : <div className="chart-empty">{status.upstoxConnected ? "No historical candles are available for this instrument and timeframe." : "Connect Upstox to load real historical candles."}</div>}
+                <div className="chart-legend"><span><i className="legend-green" /> Bullish</span><span><i className="legend-red" /> Bearish</span><span><i className="legend-line support" /> Observed low</span><span className="chart-period">{timeframe} · {candles.length} provider candles</span></div>
+              </section>
+              <section className="panel signal-panel">
+                <div className="panel-head"><div><h3>Setup monitor</h3><span className="panel-subtitle">Market measurements only · no guaranteed predictions</span></div><span className="tag-neutral">ANALYSIS</span></div>
+                <div className="signal-empty"><div className="signal-icon">⌁</div><b>{candles.length >= 3 && quote ? "Price and risk levels available" : "Waiting for validated data"}</b><span>Levels are calculated from Upstox candles. They are not a recommendation or a prediction of target achievement.</span></div>
+                <div className="signal-metrics">
+                  <Metric label="OBSERVED SUPPORT" value={support === null ? "—" : `₹${fmtPrice(support)}`} />
+                  <Metric label="RECENT RESISTANCE" value={resistance === null ? "—" : `₹${fmtPrice(resistance)}`} />
+                  <Metric label="RISK / REWARD PLAN" value={riskPlan ? "1 : 3" : "—"} />
+                  <Metric label="OPTIONS GREEKS" value="Option chain only" muted />
+                </div>
+                <MarketAgentsPanel analysis={agentAnalysis} />
+                <LiveModelSummary snapshot={modelSnapshot} persistenceStatus={modelStorageStatus} />
+                <div className="analysis-tags"><span>Provider OHLC</span><span>OI when supplied</span><span>Real-time ticks</span></div>
+                <p className="microcopy">Analysis workers run independently on each live update and share the same observed market context with the coordinator. Model checkpoints and a bounded sample of labeled tick features are stored in Firestore for this account; these models remain experimental and never place orders.</p>
+              </section>
+            </div>
+
+            <div className="lower-grid">
+              <section className="panel risk-panel">
+                <div className="panel-head"><div><h3>Paper trading</h3><span className="panel-subtitle">Simulated positions use current Upstox quotes only</span></div><span className="paper-pill"><i /> PAPER ONLY</span></div>
+                <div className="risk-fields">
+                  <label>Max risk / trade <div className="input-wrap"><span>₹</span><input inputMode="numeric" placeholder="Set limit" value={riskLimit} onChange={(event) => setRiskLimit(event.target.value.replace(/[^\d.]/g, ""))} /></div></label>
+                  <label>Max daily loss <div className="input-wrap"><span>₹</span><input inputMode="numeric" placeholder="Set limit" value={dailyLimit} onChange={(event) => setDailyLimit(event.target.value.replace(/[^\d.]/g, ""))} /></div></label>
+                </div>
+                <div className="plan-row"><span>Entry <b>{riskPlan ? `₹${fmtPrice(riskPlan.entry)}` : "—"}</b></span><span>Stop <b className="negative">{riskPlan ? `₹${fmtPrice(riskPlan.stop)}` : "—"}</b></span><span>Target <b className="positive">{riskPlan ? `₹${fmtPrice(riskPlan.target)}` : "—"}</b></span></div>
+                <div className="gate-row"><span className={`gate-icon ${quantity > 0 && dailyGatePass ? "pass" : ""}`}>{quantity > 0 && dailyGatePass ? "✓" : "!"}</span><span>Position sizing · daily budget</span><b>{quantity > 0 && dailyGatePass ? `${quantity} units` : "Blocked — check gates"}</b></div>
+                <div className="paper-actions"><button className="primary-button" disabled={positions.some((position) => position.instrumentKey === selectedKey)} onClick={openPaperPosition}>Open paper position <span>→</span></button><label className="toggle-control"><input aria-label="Enable auto paper breakout strategy" type="checkbox" checked={automation} onChange={(event) => setAutomation(event.target.checked)} /><span className="toggle" /><span>Auto paper breakout</span></label></div>
+                <p className="microcopy">Auto paper opens only when live price is above the prior-candle high and risk gates pass. It is a basic simulation, not a validated strategy; broker orders are disabled.</p>
+              </section>
+              <section className="panel gates-panel">
+                <div className="panel-head"><div><h3>Pre-trade gates</h3><span className="panel-subtitle">Fail-closed checks for paper entries</span></div><span className="blocked-count">{gates.filter((gate) => gate.pass).length} / {gates.length} ready</span></div>
+                <div className="gate-list">{gates.map((gate) => <div className="gate-item" key={gate.label}><span className={`gate-check ${gate.pass ? "pass" : ""}`}>{gate.pass ? "✓" : "×"}</span><span><b>{gate.label}</b><small>{gate.note}</small></span><em className={gate.pass ? "pass-text" : ""}>{gate.pass ? "PASS" : "BLOCK"}</em></div>)}</div>
+                <button className="text-button" onClick={() => setShowConnect(true)}>Live order placement is not available <span>↗</span></button>
+              </section>
+            </div>
+
+            <section className="panel bottom-panel">
+              <div className="panel-head"><div><h3>Index constituents &amp; heatmap</h3><span className="panel-subtitle">Not supplied by the selected Upstox quote API; no fabricated constituent data is shown.</span></div><span className="tag-neutral">UNAVAILABLE</span></div>
+            </section>
+
+            <section className="panel positions-panel">
+              <div className="panel-head"><div><h3>Open paper positions</h3><span className="panel-subtitle">Local browser session · simulated only · not sent to Upstox</span></div><span className="position-count">{positions.length} OPEN</span></div>
+              {positions.length === 0 ? <div className="empty-positions">No open positions. A fresh quote, historical candles and passing risk limits are required.</div> : <div className="position-list">{positions.map((position) => <div className="position-row" key={position.instrumentKey}><b>{position.symbol}</b><span className="tag-neutral">LONG · {position.automatic ? "AUTO" : "MANUAL"}</span><span>{position.quantity} units</span><span>Entry ₹{fmtPrice(position.entry)}</span><span>Stop ₹{fmtPrice(position.stop)}</span><span>Target ₹{fmtPrice(position.target)}</span><span>{formatTime(position.openedAt)} IST</span><button onClick={() => closePosition(position)}>Close</button></div>)}</div>}
+            </section>
+          </div>
+        )}
+        <footer className="footer"><span>PulseOptimus Prime · Upstox market data</span><span>Paper simulation only · Not investment advice</span></footer>
+      </main>
+      {showChain && activeInstrument && <OptionChainModal instrument={activeInstrument} price={price} rows={chainRows} expiries={chainExpiries} loading={chainLoading} error={chainError} expiry={chainExpiry} onExpiryChange={setChainExpiry} onClose={() => setShowChain(false)} />}
+      {showConnect && <ConnectModal status={status} onClose={() => setShowConnect(false)} onConnect={() => { window.location.href = "/api/auth/upstox"; }} />}
+      {message && <div className="toast" role="status">{message}</div>}
+    </div>
+  );
+}
+
+function GatePage({ title, detail }: { title: string; detail: string }) {
+  return <div className="auth-page"><section className="auth-card"><div className="brand auth-brand"><div className="brand-mark">P</div><div><strong>PulseOptimus</strong><small>PRIME · INDIA MARKETS</small></div></div><h1>{title}</h1><p>{detail}</p></section></div>;
+}
+
+function NavButton({ active, icon, label, onClick }: { active: boolean; icon: string; label: string; onClick: () => void }) {
+  return <button className={`nav-button ${active ? "active" : ""}`} onClick={onClick}><span>{icon}</span>{label}{active && <i />}</button>;
+}
+
+function InstrumentCard({ item, active, onClick, quote }: { item: Instrument; active: boolean; onClick: () => void; quote: Quote | null }) {
+  return <button className={`instrument-card ${active ? "active" : ""}`} onClick={onClick}><span><b>{item.symbol}</b><small>{item.name}</small></span><strong className={quote?.netChange === null || quote?.netChange === undefined ? "muted" : quote.netChange >= 0 ? "positive" : "negative"}>{quote ? `${quote.netChange !== null && quote.netChange >= 0 ? "+" : ""}${quote.netChange === null ? "—" : quote.netChange.toFixed(2)}` : "—"}</strong></button>;
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return <div className="stat"><span>{label}</span><b>{value}</b></div>;
+}
+
+function Metric({ label, value, muted }: { label: string; value: string; muted?: boolean }) {
+  return <div className="metric"><span>{label}</span><b className={muted ? "muted" : ""}>{value}</b></div>;
+}
+
+function MarketAgentsPanel({ analysis }: { analysis: AgentAnalysis | null }) {
+  const consensus = analysis?.consensus;
+  return <section className="agent-panel" aria-label="Live market analysis agents">
+    <div className="agent-panel-heading">
+      <b>Live analysis agents</b>
+      <span>{analysis ? `${analysis.agents.length}/6 agents · ${formatTime(analysis.updatedAt)} IST` : "Waiting for a live tick"}</span>
+    </div>
+    <div className="agent-consensus">
+      <span className={`agent-bias ${consensus?.bias ?? "neutral"}`}>{consensus?.status === "warming" ? "WARMING" : (consensus?.bias ?? "neutral").toUpperCase()}</span>
+      <div><b>Coordinator</b><small>{consensus?.detail ?? "Independent agents will publish findings after the next live update."}</small></div>
+    </div>
+    <div className="agent-findings">
+      {(analysis?.agents ?? []).map((agent) => (
+        <div className="agent-finding" key={agent.id}>
+          <span className={`agent-status ${agent.status}`} />
+          <div><b>{agent.name}</b><small><span className="agent-task">{agent.task}.</span> {agent.detail}</small></div>
+          <span className={`agent-bias ${agent.bias}`}>{agent.status === "unavailable" ? "N/A" : agent.bias.toUpperCase()}</span>
+        </div>
+      ))}
+      {!analysis?.agents.length && <small className="agent-waiting">Agent tasks: candle trend · price structure · volume · provider OI · model comparison · data quality.</small>}
+    </div>
+    <small className="model-disclaimer">Agents report measurements and disagreement. Consensus is not a trade signal or a guarantee.</small>
+  </section>;
+}
+
+function LiveModelSummary({
+  snapshot,
+  persistenceStatus,
+}: {
+  snapshot: LiveTickModelSnapshot | null;
+  persistenceStatus: "loading" | "ready" | "unavailable";
+}) {
+  const ready = (probability: number | null | undefined) => probability === null || probability === undefined
+    ? "Warming up"
+    : `${(probability * 100).toFixed(1)}%`;
+  const accuracy = (value: number | null | undefined) => value === null || value === undefined
+    ? "—"
+    : `${(value * 100).toFixed(1)}%`;
+  const labeled = snapshot?.labeledSamples ?? 0;
+  const storageText = persistenceStatus === "ready"
+    ? "Firestore checkpoint ready"
+    : persistenceStatus === "unavailable"
+      ? "Firestore unavailable · session-only training"
+      : "Loading saved checkpoint";
+  return <section className="live-models" aria-label="Experimental models trained from live ticks">
+    <div className="live-models-heading"><b>Live-tick models</b><span>{labeled}/100 labels · {snapshot?.horizonSeconds ?? 5}s horizon</span></div>
+    <div className="live-model-grid">
+      <div className="live-model-card"><span>Neural network · 4→8→1</span><b>{ready(snapshot?.neuralUpProbability)}</b><small>Up probability · rolling hit rate {accuracy(snapshot?.neuralRollingAccuracy)}</small></div>
+      <div className="live-model-card"><span>Logistic baseline</span><b>{ready(snapshot?.logisticUpProbability)}</b><small>Up probability · rolling hit rate {accuracy(snapshot?.logisticRollingAccuracy)}</small></div>
+    </div>
+    <small className="model-disclaimer">{storageText} · {snapshot?.observedTicks ?? 0} live ticks observed. Online fit, not a holdout backtest.</small>
+  </section>;
+}
+
+function OptionLegCell({ leg, format }: { leg: OptionLeg | null; format: (value: number | null, compact?: boolean) => string }) {
+  if (!leg) return <span>—</span>;
+  return <span className="chain-option-value">
+    {leg.ltp === null ? "—" : `₹${format(leg.ltp)}`}
+    <small>Δ {format(leg.delta)} · Γ {format(leg.gamma)} · Θ {format(leg.theta)} · ν {format(leg.vega)}</small>
+    <small>Bid {format(leg.bid)} / Ask {format(leg.ask)} · IV {format(leg.iv)}</small>
+  </span>;
+}
+
+function PriceChart({ candles, timeframe }: { candles: Candle[]; timeframe: Timeframe }) {
+  const width = 840;
+  const height = 265;
+  const top = 14;
+  const bottom = 216;
+  const min = Math.min(...candles.map((candle) => candle.low));
+  const max = Math.max(...candles.map((candle) => candle.high));
+  const range = max - min || 1;
+  const y = (value: number) => bottom - ((value - min) / range) * (bottom - top);
+  const candleWidth = Math.max(2, Math.min(7, 780 / candles.length - 2));
+  const gap = (width - 30) / candles.length;
+  const maxVolume = Math.max(1, ...candles.map((candle) => candle.volume));
+  return <div className="chart-wrap"><svg className="price-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Upstox ${timeframe} candlestick chart`}>
+    {[0, 1, 2, 3].map((line) => <g key={line}><line x1="0" x2={width} y1={top + line * 62} y2={top + line * 62} stroke="#202a36" strokeDasharray="3 5" /><text x={width - 2} y={top + line * 62 - 5} textAnchor="end">{fmtPrice(max - range * line / 3)}</text></g>)}
+    {candles.map((candle, index) => {
+      const x = 12 + index * gap;
+      const bullish = candle.close >= candle.open;
+      const color = bullish ? "#36b38a" : "#df6573";
+      const candleY = Math.min(y(candle.open), y(candle.close));
+      const candleHeight = Math.max(2, Math.abs(y(candle.open) - y(candle.close)));
+      const volumeHeight = (candle.volume / maxVolume) * 27;
+      return <g key={`${candle.time}-${index}`}><line x1={x + candleWidth / 2} x2={x + candleWidth / 2} y1={y(candle.high)} y2={y(candle.low)} stroke={color} strokeWidth="1.25" /><rect x={x} y={candleY} width={candleWidth} height={candleHeight} fill={color} rx="1" /><rect x={x} y={233 - volumeHeight} width={candleWidth} height={volumeHeight} fill={color} opacity=".35" /></g>;
+    })}
+    <text x="0" y="259">{candles.length > 1 ? formatTime(candles[0].time) : "—"}</text><text x={width} y="259" textAnchor="end">{candles.length > 0 ? formatTime(candles[candles.length - 1].time) : "—"} IST</text>
+  </svg></div>;
+}
+
+function HomePage({
+  status,
+  positions,
+  instruments,
+  quotes,
+  onConnect,
+  onNavigate,
+}: {
+  status: AppStatus;
+  positions: Position[];
+  instruments: Instrument[];
+  quotes: Record<string, Quote>;
+  onConnect: () => void;
+  onNavigate: (page: Page) => void;
+}) {
+  const profile = status.profile;
+  return <div className="content home-content">
+    <div className="page-heading"><div><div className="eyebrow">YOUR TRADING WORKSPACE</div><h1>{profile?.user_name ? `Welcome, ${profile.user_name}` : status.user?.displayName ? `Welcome, ${status.user.displayName}` : "Account overview"}</h1><p>{status.user?.email ?? "Your sign-in is managed securely by Firebase."} Account information is read from Upstox after broker authorization.</p></div><button className="primary-button" onClick={onConnect}>{status.upstoxConnected ? "View connection" : "Connect Upstox"} <span>→</span></button></div>
+    <section className="home-cards">
+      <div className="panel account-panel"><div className="panel-head"><div><h3>Trading account</h3><span className="panel-subtitle">Broker profile returned by Upstox</span></div><span className={status.upstoxConnected ? "paper-pill" : "tag-neutral"}>{status.upstoxConnected ? "CONNECTED" : "NOT CONNECTED"}</span></div>
+        {status.upstoxConnected && profile ? <div className="profile-details"><div><span>NAME</span><b>{profile.user_name ?? "—"}</b></div><div><span>USER ID</span><b>{profile.user_id ?? "—"}</b></div><div><span>EMAIL</span><b>{profile.email ?? "—"}</b></div><div><span>BROKER</span><b>{profile.broker ?? "Upstox"}</b></div><div><span>EXCHANGES</span><b>{profile.exchanges?.join(", ") || "—"}</b></div><div><span>PRODUCTS</span><b>{profile.products?.join(", ") || "—"}</b></div></div> : <div className="account-info"><div className="broker-logo">U</div><div><b>Upstox connection</b><small>Authorize through Upstox OAuth. Credentials are kept on the server and never exposed to this browser.</small></div></div>}
+        <button className="secondary-button" onClick={onConnect}>{status.upstoxConnected ? "Connection details" : "Configure connection"}</button>
+      </div>
+      <div className="panel account-panel"><div className="panel-head"><div><h3>Paper account</h3><span className="panel-subtitle">Local browser simulation · no broker orders</span></div><span className="paper-pill"><i /> PAPER</span></div><div className="balance-block"><span>AVAILABLE BALANCE</span><b>Not provided</b><small>Upstox profile API does not provide buying power or account balance.</small></div><div className="home-stat-row"><span>Open positions <b>{positions.length}</b></span><span>Today’s realized loss <b className="muted">Not tracked persistently</b></span></div></div>
+    </section>
+    <section className="panel home-market"><div className="panel-head"><div><h3>Market watch</h3><span className="panel-subtitle">Index instrument master · quote shown only when fetched</span></div><button className="text-button" onClick={() => onNavigate("equity")}>Open market workspace →</button></div><div className="home-market-grid">{instruments.map((item) => {const quote = quotes[item.instrumentKey]; return <div className="home-market-card" key={item.instrumentKey}><span>{item.symbol}</span><b>{quote ? `₹${fmtPrice(quote.lastPrice)}` : "—"}</b><small>{quote ? formatTime(quote.lastTradeTime ?? quote.receivedAt) + " IST" : "No quote loaded"}</small></div>;})}</div>{instruments.length === 0 && <div className="empty-positions">Connect Upstox to load the official index instrument master.</div>}</section>
+    <section className="panel onboarding-panel"><div className="onboarding-icon">ⓘ</div><div><h3>Execution is disabled</h3><p>This build supports official Upstox market data and paper-only position simulation. It does not submit live orders, make win-rate claims, or provide guaranteed targets. Verify exchange and broker requirements before using any automated trading system.</p></div></section>
+  </div>;
+}
+
+function OptionChainModal({
+  instrument,
+  price,
+  rows,
+  expiries,
+  loading,
+  error,
+  expiry,
+  onExpiryChange,
+  onClose,
+}: {
+  instrument: Instrument;
+  price: number | null;
+  rows: OptionStrike[];
+  expiries: string[];
+  loading: boolean;
+  error: string;
+  expiry: string;
+  onExpiryChange: (expiry: string) => void;
+  onClose: () => void;
+}) {
+  const visibleRows = price === null ? rows : rows.filter((row) => Math.abs(row.strike - price) <= 500);
+  const value = (number: number | null, compact = false) => number === null ? "—" : compact ? fmtCompact(number) : fmtPrice(number);
+  const atTheMoneyStrike = visibleRows.length > 0 && price !== null
+    ? visibleRows.reduce((nearest, item) => Math.abs(item.strike - price) < Math.abs(nearest.strike - price) ? item : nearest).strike
+    : null;
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal option-modal" role="dialog" aria-modal="true" aria-labelledby="chain-title">
+    <div className="modal-head"><div><h2 id="chain-title">Upstox option chain · {instrument.symbol}</h2><p>Provider strikes within ±₹500 of the latest underlying quote.</p></div><button className="icon-button" onClick={onClose} aria-label="Close option chain">×</button></div>
+    <div className="chain-controls"><label>Expiry<select value={expiry} onChange={(event) => onExpiryChange(event.target.value)}>{expiries.map((date) => <option value={date} key={date}>{date}</option>)}</select></label><span>Underlying <b>{price === null ? "—" : `₹${fmtPrice(price)}`}</b></span></div>
+    {error && <div className="page-error">{error}</div>}
+    {loading ? <div className="chart-empty">Loading option-chain data from Upstox…</div> : <div className="chain-table"><div className="chain-row chain-labels"><span>CALL OI</span><span>CALL LTP / GREEKS</span><span>STRIKE</span><span>PUT LTP / GREEKS</span><span>PUT OI</span></div>{visibleRows.map((row) => <div className={`chain-row ${row.strike === atTheMoneyStrike ? "atm" : ""}`} key={`${row.expiry}-${row.strike}`}><span>{value(row.call?.oi ?? null, true)}</span><OptionLegCell leg={row.call} format={value} /><b>{fmtPrice(row.strike)}</b><OptionLegCell leg={row.put} format={value} /><span>{value(row.put?.oi ?? null, true)}</span></div>)}</div>}
+    {!loading && !error && visibleRows.length === 0 && <div className="chart-empty">No provider strikes are available in this range. The selected underlying may not support this option-chain endpoint.</div>}
+    <div className="modal-foot">Greeks and market depth appear only when returned by the Upstox option-chain API. This is data display, not a trade recommendation.</div>
+  </section></div>;
+}
+
+function ConnectModal({ status, onClose, onConnect }: { status: AppStatus; onClose: () => void; onConnect: () => void }) {
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal connect-modal" role="dialog" aria-modal="true" aria-labelledby="connect-title"><div className="modal-head"><div><div className="broker-logo">U</div><h2 id="connect-title">{status.upstoxConnected ? "Upstox connected" : "Connect Upstox"}</h2><p>{status.upstoxConnected ? `Authorized account: ${status.profile?.user_name ?? status.profile?.user_id ?? "Upstox user"}` : "Authorize securely using the registered Upstox OAuth application."}</p></div><button className="icon-button" onClick={onClose} aria-label="Close connection dialog">×</button></div><div className="connect-steps"><div><i>1</i><span><b>Server-side OAuth</b><small>Client secret and access token remain server-side; the browser receives only encrypted, HttpOnly session cookies.</small></span></div><div><i>2</i><span><b>Real Upstox data</b><small>Instrument master, quotes, historical candles, option-chain responses and V3 streaming feed.</small></span></div><div><i>3</i><span><b>Paper trading only</b><small>This version does not submit or automate live broker orders.</small></span></div></div><div className="connection-warning">No sample fallback is used. Data may be unavailable outside exchange hours or when Upstox API permissions/quotas prevent a response.</div>{status.upstoxConnected ? <button className="primary-button full-button" onClick={onClose}>Close</button> : <button className="primary-button full-button" onClick={onConnect}>Continue to Upstox <span>→</span></button>}</section></div>;
+}
+
+export default App;

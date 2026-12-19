@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.gcloud/
+*.log
+day_trader_skill_setup_guide.pdf
+.playwright-mcp/
