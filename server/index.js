@@ -1187,6 +1187,67 @@ async function serveApi(request, response, url) {
       throw error;
     }
   }
+  if (url.pathname === "/api/ai/gemini" && request.method === "POST") {
+    if (!hasAppAccess(request, response)) return;
+    if (!process.env.GEMINI_API_KEY) {
+      return sendJson(response, 503, { error: "Gemini is not configured. Add GEMINI_API_KEY to the server environment." });
+    }
+    const body = await readJsonBody(request, 32 * 1024);
+    if (typeof body.message !== "string" || !body.message.trim() || body.message.length > 2_000) {
+      return sendJson(response, 400, { error: "Enter a message between 1 and 2,000 characters." });
+    }
+    let contextText = "";
+    if (body.context && typeof body.context === "object") {
+      try {
+        contextText = JSON.stringify(body.context).slice(0, 20_000);
+      } catch {
+        return sendJson(response, 400, { error: "Dashboard context must be valid JSON data." });
+      }
+    } else if (typeof body.context === "string") {
+      contextText = body.context.slice(0, 20_000);
+    }
+    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    const prompt = [
+      "You are the market research assistant inside PulseOptimus Prime, an India-markets dashboard.",
+      "Explain the supplied market observations clearly and distinguish measured facts from interpretation.",
+      "Use only the supplied context; never invent prices, news, events, indicators, or missing data.",
+      "If data is missing or stale, say so. Do not make guaranteed predictions or personalized investment recommendations.",
+      "This application is paper-trading only and does not place broker orders. Encourage risk controls and explain uncertainty.",
+      "Answer in concise, practical language. This is educational market analysis, not financial advice.",
+      contextText ? "Current dashboard context (JSON):\n" + contextText : "No dashboard context was supplied.",
+      "User question: " + body.message.trim(),
+    ].join("\n\n");
+    let result;
+    try {
+      const upstream = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.35, maxOutputTokens: 900 },
+        }),
+        signal: AbortSignal.timeout(35_000),
+      });
+      result = await upstream.json().catch(() => null);
+      if (!upstream.ok) {
+        console.error("Gemini API request failed:", upstream.status, result?.error?.message ?? "Unknown upstream error");
+        return sendJson(response, upstream.status === 429 ? 429 : 502, {
+          error: upstream.status === 429
+            ? "Gemini rate limit reached. Wait briefly and try again."
+            : "Gemini could not complete the request. Check the server API key and model configuration.",
+        });
+      }
+    } catch (error) {
+      console.error("Gemini API request error:", error.message);
+      return sendJson(response, 502, { error: "Could not reach Gemini. Try again in a moment." });
+    }
+    const answer = result?.candidates?.[0]?.content?.parts
+      ?.map((part) => typeof part.text === "string" ? part.text : "")
+      .join("\n")
+      .trim();
+    if (!answer) return sendJson(response, 502, { error: "Gemini returned no text. Try rephrasing your question." });
+    return sendJson(response, 200, { answer, model });
+  }
   if (url.pathname === "/api/model-state" && ["GET", "PUT"].includes(request.method)) {
     if (!hasAppAccess(request, response)) return;
     const session = getAppSession(request);

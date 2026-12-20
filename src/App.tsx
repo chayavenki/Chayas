@@ -27,6 +27,7 @@ import {
   type Timeframe,
 } from "./market";
 import { initializeFirebaseAuth } from "./firebase";
+import { GeminiAssistant } from "./GeminiAssistant";
 import { LiveTickModels, type LiveTickModelSnapshot } from "./models/liveTickModels";
 import {
   MarketAgentCoordinator,
@@ -1455,6 +1456,35 @@ function App() {
                 <p className="microcopy">Analysis workers run independently on each live update and share the same observed market context with the coordinator. Model checkpoints and a bounded sample of labeled tick features are stored in Firestore for this account; these models remain experimental and never place orders.</p>
               </section>
             </div>
+
+            <GeminiAssistant
+              context={{
+                instrument: activeInstrument ? { name: activeInstrument.name, symbol: activeInstrument.symbol, exchange: activeInstrument.exchange } : null,
+                feedStatus,
+                timeframe,
+                quote: quote ? {
+                  lastPrice: quote.lastPrice,
+                  previousClose: quote.previousClose,
+                  netChange: quote.netChange,
+                  volume: quote.volume,
+                  high: quote.high,
+                  low: quote.low,
+                  receivedAt: quote.receivedAt,
+                } : null,
+                candles: candles.slice(-12).map((candle) => ({
+                  time: candle.time,
+                  open: candle.open,
+                  high: candle.high,
+                  low: candle.low,
+                  close: candle.close,
+                  volume: candle.volume,
+                })),
+                support,
+                resistance,
+                agents: agentAnalysis,
+                model: modelSnapshot,
+              }}
+            />
 
             <div className="lower-grid">
               <section className="panel risk-panel">

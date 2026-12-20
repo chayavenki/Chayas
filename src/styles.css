@@ -170,3 +170,23 @@ body{background:radial-gradient(ellipse at 12% 0%,rgba(72,104,161,.18),transpare
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid rgba(145,179,255,.72);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){.google-button,.secondary-button,.icon-button,.primary-button,.connect-button{transition:none}.google-button:hover,.secondary-button:hover,.icon-button:hover,.primary-button:hover:not(:disabled),.connect-button:hover{transform:none}}
 @media(max-width:650px){.page-error{margin:10px 12px 0}.chain-controls{align-items:flex-start;flex-direction:column}.profile-details{gap:12px}}
+
+.gemini-panel{padding:14px 15px;margin:0 0 14px}
+.gemini-label{flex:none;padding:4px 6px;border:1px solid #34465d;border-radius:4px;color:#a9c1ef;font:8px "DM Mono",monospace;letter-spacing:.5px}
+.gemini-messages{display:grid;gap:9px;max-height:340px;overflow:auto;margin:12px 0}
+.gemini-empty{display:grid;gap:6px;padding:14px;background:#0e151e;border:1px solid #202c39;border-radius:5px}
+.gemini-empty b{font-size:10px;color:#dbe4ef}
+.gemini-empty span,.gemini-empty small{font-size:9px;line-height:1.5;color:#8795a7}
+.gemini-empty small{color:#a9bce0}
+.gemini-message{padding:9px 11px;border:1px solid #263342;border-radius:5px;background:#0e151e}
+.gemini-message.user{background:#152031;border-color:#30435d}
+.gemini-message>b{font:8px "DM Mono",monospace;letter-spacing:.6px;color:#9db8e8}
+.gemini-message p{white-space:pre-wrap;margin:6px 0 0;color:#d2dbe6;font-size:10px;line-height:1.65}
+.gemini-thinking{color:#a9bce0;font-size:9px;padding:7px 2px}
+.gemini-error{margin:8px 0;padding:9px 10px;border:1px solid #653b41;border-radius:5px;background:#281a1e;color:#ef9ca4;font-size:9px}
+.gemini-form{display:flex;align-items:stretch;gap:8px}
+.gemini-form textarea{flex:1;min-width:0;resize:vertical;min-height:44px;padding:10px;border:1px solid #2b3948;border-radius:5px;background:#0e151e;color:#e1e8f0;font:10px Manrope,sans-serif;outline:none}
+.gemini-form textarea:focus{border-color:#6e8fbe}
+.gemini-form .primary-button{align-self:stretch;white-space:nowrap}
+.gemini-form button:disabled{opacity:.45;cursor:not-allowed}
+@media(max-width:650px){.gemini-panel{padding:11px}.gemini-form{flex-direction:column}.gemini-form .primary-button{align-self:flex-start}}

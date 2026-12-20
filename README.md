@@ -111,6 +111,17 @@ Cloud Run, Cloud Build, Secret Manager, Firestore, and SMS are not guaranteed to
 
 Cloud Run WebSockets reconnect when the 60-minute request limit is reached. Each approved app user can authorize their own Upstox account. The server keeps market-data streams and subscriptions isolated per app user; users still need their own valid Upstox authorization, and Upstox/API quotas and Cloud Run instance limits apply.
 
+## Gemini market assistant
+
+The Equity dashboard includes an optional Google Gemini assistant that explains the currently selected instrument's observed Upstox quote, recent candles, support/resistance measurements, and analysis-agent/model context. It is an explanatory tool only: it does not place broker orders or provide guaranteed predictions.
+
+1. Create an API key in [Google AI Studio](https://aistudio.google.com/app/apikey).
+2. Add `GEMINI_API_KEY` to the server's `.env` file for local development, or store it in Google Secret Manager for Cloud Run.
+3. Optionally set `GEMINI_MODEL` (defaults to `gemini-2.5-flash`).
+4. Restart/redeploy the server. The browser calls the authenticated `/api/ai/gemini` endpoint; the key is never sent to the frontend.
+
+Do not commit your real API key or paste it into source files, browser configuration, or chat. Gemini usage is subject to Google's model availability, quotas, and billing terms.
+
 ## Live analysis agents and model storage
 
 - Independent trend, price-structure, volume, open-interest, neural/logistic-model, and data-quality agents consume the same observed market context on each incoming tick. A coordinator publishes partial findings as agents finish and reports disagreement rather than creating a guaranteed signal.
