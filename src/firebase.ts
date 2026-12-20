@@ -15,7 +15,7 @@ export async function initializeFirebaseAuth() {
   const result = await response.json() as { firebaseConfig?: FirebaseClientConfig | null };
   const config = result.firebaseConfig;
   if (!config) return null;
-  const app = getApps().find((candidate) => candidate.name === "pulseoptimus-prime")
-    ?? initializeApp(config, "pulseoptimus-prime");
+  const app = getApps().find((candidate) => candidate.name === "chayas")
+    ?? initializeApp(config, "chayas");
   return getAuth(app);
 }

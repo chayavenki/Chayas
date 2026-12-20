@@ -8,6 +8,7 @@ import { extname, resolve, sep } from "node:path";
 import { gunzipSync } from "node:zlib";
 import protobuf from "protobufjs";
 import WebSocket, { WebSocketServer } from "ws";
+import { createMarketStreamManager } from "./marketStreams.js";
 import { applicationDefault, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
@@ -38,14 +39,6 @@ let instrumentsCacheTime = 0;
 const profileCache = new Map();
 const marketClients = new Set();
 const loginAttempts = new Map();
-let upstreamSocket = null;
-let upstreamTokenHash = null;
-let upstreamToken = null;
-let upstreamKeys = new Set();
-let upstreamRetryTimer = null;
-let upstreamRetryCount = 0;
-let upstreamClosing = false;
-let idleDisconnectTimer = null;
 
 const indexAliases = [
   { symbol: "NIFTY", name: "Nifty 50" },
@@ -202,14 +195,14 @@ function appNotReadyReason() {
 
 function firebaseAdminApp() {
   if (!process.env.FIREBASE_PROJECT_ID) throw new Error("FIREBASE_PROJECT_ID is not configured.");
-  return getApps().find((app) => app.name === "pulseoptimus-prime")
+  return getApps().find((app) => app.name === "chayas")
     ?? initializeApp({
       credential: applicationDefault(),
       projectId: process.env.FIREBASE_PROJECT_ID,
       ...(process.env.FIREBASE_SERVICE_ACCOUNT_ID
         ? { serviceAccountId: process.env.FIREBASE_SERVICE_ACCOUNT_ID }
         : {}),
-    }, "pulseoptimus-prime");
+    }, "chayas");
 }
 
 function firebaseAuth() {
@@ -398,7 +391,7 @@ async function sendEmailCode(email, name, code) {
     body: JSON.stringify({
       from: process.env.RESEND_FROM_EMAIL,
       to: [email],
-      subject: "PulseOptimus Prime email verification",
+      subject: "Chayas email verification",
       text: `Hello ${name}, your verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this email.`,
     }),
     signal: AbortSignal.timeout(20_000),
@@ -626,10 +619,6 @@ function sendToClient(client, value) {
   if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(value));
 }
 
-function broadcastStatus(status, detail) {
-  for (const client of marketClients) sendToClient(client.socket, { type: "status", status, detail });
-}
-
 function subscribeRequest(keys, method = "sub") {
   return Buffer.from(JSON.stringify({
     guid: randomUUID(),
@@ -638,92 +627,14 @@ function subscribeRequest(keys, method = "sub") {
   }));
 }
 
-function connectUpstream(token) {
-  if (!token || upstreamSocket || marketClients.size === 0) return;
-  upstreamToken = token;
-  upstreamTokenHash = createHash("sha256").update(token).digest("hex");
-  upstreamClosing = false;
-  broadcastStatus("connecting", "Opening Upstox market-data stream.");
-  const socket = new WebSocket("wss://api.upstox.com/v3/feed/market-data-feed", {
-    headers: { Authorization: `Bearer ${token}`, Accept: "*/*" },
-    followRedirects: true,
-    handshakeTimeout: 15_000,
-    maxPayload: 16 * 1024 * 1024,
-  });
-  upstreamSocket = socket;
-  socket.on("open", () => {
-    upstreamRetryCount = 0;
-    if (upstreamKeys.size > 0) socket.send(subscribeRequest([...upstreamKeys]));
-    broadcastStatus("connected", "Receiving Upstox market ticks.");
-  });
-  socket.on("message", (data) => {
-    try {
-      const decoded = feedResponseType.decode(data);
-      const message = feedResponseType.toObject(decoded, { longs: String, enums: String });
-      for (const client of marketClients) {
-        const clientFeeds = Object.fromEntries(Object.entries(message.feeds ?? {})
-          .filter(([instrumentKey]) => client.keys.has(instrumentKey)));
-        if (Object.keys(clientFeeds).length > 0) {
-          sendToClient(client.socket, { type: "feed", currentTs: message.currentTs, feeds: clientFeeds });
-        }
-      }
-    } catch (error) {
-      console.error("Could not decode an Upstox market-data message:", error.message);
-      broadcastStatus("error", "Could not decode an Upstox market-data message.");
-    }
-  });
-  socket.on("error", (error) => {
-    console.error("Upstox market stream error:", error.message);
-    broadcastStatus("error", "Upstox market stream connection failed.");
-  });
-  socket.on("close", (code) => {
-    if (upstreamSocket === socket) upstreamSocket = null;
-    if (upstreamClosing) return;
-    broadcastStatus("disconnected", `Upstox market stream closed (${code}).`);
-    if (marketClients.size > 0 && upstreamRetryCount < 8) {
-      const delay = Math.min(30_000, 1000 * (2 ** upstreamRetryCount));
-      upstreamRetryCount += 1;
-      upstreamRetryTimer = setTimeout(() => connectUpstream(upstreamToken), delay);
-    }
-  });
-}
-
-function stopUpstream() {
-  clearTimeout(upstreamRetryTimer);
-  upstreamRetryTimer = null;
-  upstreamClosing = true;
-  const socket = upstreamSocket;
-  upstreamSocket = null;
-  upstreamToken = null;
-  upstreamTokenHash = null;
-  upstreamKeys.clear();
-  if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "No active subscribers");
-}
-
-function ensureUpstream(token, keys) {
-  const tokenHash = createHash("sha256").update(token).digest("hex");
-  if (upstreamTokenHash && upstreamTokenHash !== tokenHash) {
-    throw new Error("Only one Upstox market-data account can stream through this service at a time.");
-  }
-  const addedKeys = keys.filter((key) => !upstreamKeys.has(key));
-  for (const key of addedKeys) upstreamKeys.add(key);
-  if (!upstreamSocket) {
-    connectUpstream(token);
-  } else if (upstreamSocket.readyState === WebSocket.OPEN && addedKeys.length > 0) {
-    upstreamSocket.send(subscribeRequest(addedKeys));
-  }
-}
-
-function updateClientSubscriptions(client, keys) {
-  const oldKeys = client.keys;
-  client.keys = new Set(keys);
-  const retained = new Set([...marketClients].flatMap((entry) => [...entry.keys]));
-  const removed = [...oldKeys].filter((key) => !retained.has(key));
-  for (const key of removed) upstreamKeys.delete(key);
-  if (removed.length > 0 && upstreamSocket?.readyState === WebSocket.OPEN) {
-    upstreamSocket.send(subscribeRequest(removed, "unsub"));
-  }
-}
+const marketStreamManager = createMarketStreamManager({
+  WebSocket,
+  subscribeRequest,
+  decodeMessage(data) {
+    const decoded = feedResponseType.decode(data);
+    return feedResponseType.toObject(decoded, { longs: String, enums: String });
+  },
+});
 
 async function getAuthorizedKeys(keys) {
   const rows = await fetchInstrumentMaster();
@@ -751,7 +662,7 @@ function parseQuote(instrumentKey, data) {
 
 async function serveApi(request, response, url) {
   if (url.pathname === "/api/health" && request.method === "GET") {
-    return sendJson(response, 200, { ok: true, service: "pulseoptimus-prime" });
+    return sendJson(response, 200, { ok: true, service: "chayas" });
   }
   if (url.pathname === "/api/config" && request.method === "GET") {
     const firebaseConfig = {
@@ -1020,7 +931,7 @@ async function serveApi(request, response, url) {
         : "Login-code request limit reached. Try again in one hour." });
     }
     try {
-      await sendSms(phoneNumber, `PulseOptimus Prime login code: ${code}. Expires in 10 minutes. Do not share it.`);
+      await sendSms(phoneNumber, `Chayas login code: ${code}. Expires in 10 minutes. Do not share it.`);
     } catch (error) {
       await firestore().runTransaction(async (transaction) => {
         const current = await transaction.get(ref);
@@ -1157,7 +1068,7 @@ async function serveApi(request, response, url) {
       }
       const code = generateLoginCode();
       try {
-        await sendSms(phoneNumber, `PulseOptimus Prime daily login code for ${dayKey}: ${code}. Expires at midnight IST. Do not share it.`);
+        await sendSms(phoneNumber, `Chayas daily login code for ${dayKey}: ${code}. Expires at midnight IST. Do not share it.`);
         await ref.set({
           codeHash: codeDigest("daily-login", phoneUser.uid, code, dayKey),
           dayKey,
@@ -1235,7 +1146,7 @@ async function serveApi(request, response, url) {
     for (const client of marketClients) {
       if (uid && client.uid === uid) client.socket.close(1000, "Account signed out");
     }
-    if (uid && marketClients.size === 0) stopUpstream();
+    if (uid) marketStreamManager.stop(uid);
     return sendJson(response, 200, { authenticated: false });
   }
   if (url.pathname === "/api/status" && request.method === "GET") {
@@ -1363,6 +1274,7 @@ async function serveApi(request, response, url) {
       throw new Error("Upstox token exchange did not return a valid access token.");
     }
     const expiresIn = Math.max(300, Math.min(Number(result.expires_in) || tokenLifetimeSeconds, tokenLifetimeSeconds));
+    marketStreamManager.stop(session.uid);
     setCookie(response, tokenCookie, encryptToken(result.access_token, Date.now() + expiresIn * 1000, session.uid), expiresIn);
     profileCache.delete(session.uid);
     response.writeHead(302, { Location: `${process.env.APP_BASE_URL}/?connected=1`, "Cache-Control": "no-store" });
@@ -1604,29 +1516,25 @@ webSocketServer.on("connection", (socket, request) => {
   const client = {
     socket,
     uid: session.uid,
-    tokenHash: createHash("sha256").update(token).digest("hex"),
     keys: new Set(),
+    stream: null,
   };
   const sessionExpiryTimer = setTimeout(
     () => socket.close(1008, "Account session expired"),
     Math.max(0, session.expiresAt - Date.now()),
   );
   marketClients.add(client);
-  clearTimeout(idleDisconnectTimer);
-  sendToClient(socket, { type: "status", status: upstreamSocket?.readyState === WebSocket.OPEN ? "connected" : "connecting" });
+  marketStreamManager.attach(client, token);
+  sendToClient(socket, { type: "status", status: marketStreamManager.getStatus(client) });
   socket.on("message", async (message) => {
     try {
       const requestMessage = JSON.parse(message.toString("utf8"));
       if (requestMessage.type === "subscribe") {
         const keys = await validateClientKeys(requestMessage.keys);
-        if (upstreamTokenHash && client.tokenHash !== upstreamTokenHash) {
-          throw new Error("Only one Upstox market-data account can stream through this service at a time.");
-        }
-        updateClientSubscriptions(client, keys);
-        ensureUpstream(token, keys);
+        marketStreamManager.setSubscriptions(client, keys);
         sendToClient(socket, { type: "subscribed", keys });
       } else if (requestMessage.type === "unsubscribe") {
-        updateClientSubscriptions(client, []);
+        marketStreamManager.setSubscriptions(client, []);
         sendToClient(socket, { type: "subscribed", keys: [] });
       } else {
         throw new Error("Unsupported market-data request.");
@@ -1638,14 +1546,7 @@ webSocketServer.on("connection", (socket, request) => {
   socket.on("close", () => {
     clearTimeout(sessionExpiryTimer);
     marketClients.delete(client);
-    const unused = [...client.keys].filter((key) => ![...marketClients].some((other) => other.keys.has(key)));
-    for (const key of unused) upstreamKeys.delete(key);
-    if (unused.length > 0 && upstreamSocket?.readyState === WebSocket.OPEN) {
-      upstreamSocket.send(subscribeRequest(unused, "unsub"));
-    }
-    if (marketClients.size === 0) {
-      idleDisconnectTimer = setTimeout(stopUpstream, 30_000);
-    }
+    marketStreamManager.detach(client);
   });
   socket.on("error", (error) => console.error("Browser market socket error:", error.message));
 });
@@ -1657,13 +1558,12 @@ const heartbeat = setInterval(() => {
 }, 25_000);
 
 server.listen(port, "0.0.0.0", () => {
-  console.log(`PulseOptimus Prime server listening on 0.0.0.0:${port}`);
+  console.log(`Chayas server listening on 0.0.0.0:${port}`);
 });
 
 function shutdown() {
   clearInterval(heartbeat);
-  clearTimeout(idleDisconnectTimer);
-  stopUpstream();
+  marketStreamManager.stopAll();
   webSocketServer.close();
   server.close(() => process.exit(0));
 }

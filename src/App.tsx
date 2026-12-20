@@ -221,6 +221,7 @@ function App() {
   const registrationFlowRef = useRef(false);
   const pendingPrimaryAuthRef = useRef(false);
   const pinAuthUidRef = useRef("");
+  const pinAuthIdTokenRef = useRef("");
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const [agentAnalysis, setAgentAnalysis] = useState<AgentAnalysis | null>(null);
   const timeframeRef = useRef(timeframe);
@@ -431,7 +432,7 @@ function App() {
       try {
         if (!user) {
           pendingPrimaryAuthRef.current = false;
-          pinAuthUidRef.current = "";
+          if (!pinAuthUidRef.current) pinAuthIdTokenRef.current = "";
           if (accountUidRef.current) {
             await flushModelCheckpoints();
             accountUidRef.current = "";
@@ -442,9 +443,11 @@ function App() {
         } else if (pendingPrimaryAuthRef.current) {
           pendingPrimaryAuthRef.current = false;
           pinAuthUidRef.current = user.uid;
+          const idToken = await user.getIdToken();
+          pinAuthIdTokenRef.current = idToken;
           const result = await api<{ pinConfigured: boolean }>("/api/auth/pin/status", {
             method: "POST",
-            body: JSON.stringify({ idToken: await user.getIdToken() }),
+            body: JSON.stringify({ idToken }),
           });
           setAuthMode("signin");
           setAuthStage("pin");
@@ -453,6 +456,7 @@ function App() {
           setPinConfirmation("");
           setStatus({ appReady: true, authenticated: false });
         } else if (pinAuthUidRef.current === user.uid) {
+          pinAuthIdTokenRef.current = await user.getIdToken();
           return;
         } else {
           const current = await refreshStatus();
@@ -461,6 +465,7 @@ function App() {
           } else {
             pendingPrimaryAuthRef.current = false;
             pinAuthUidRef.current = "";
+            pinAuthIdTokenRef.current = "";
             if (accountUidRef.current) {
               await flushModelCheckpoints();
               accountUidRef.current = "";
@@ -474,6 +479,7 @@ function App() {
         if (!registrationFlowRef.current && firebaseAuth.currentUser) {
           pendingPrimaryAuthRef.current = false;
           pinAuthUidRef.current = "";
+          pinAuthIdTokenRef.current = "";
           accountUidRef.current = "";
           clearAccountState();
           await signOut(firebaseAuth).catch(() => undefined);
@@ -497,6 +503,7 @@ function App() {
         await api("/api/logout", { method: "POST" }).catch(() => undefined);
         pendingPrimaryAuthRef.current = false;
         pinAuthUidRef.current = "";
+        pinAuthIdTokenRef.current = "";
         accountUidRef.current = "";
         clearAccountState();
         if (firebaseAuth) await signOut(firebaseAuth);
@@ -863,6 +870,7 @@ function App() {
     registrationFlowRef.current = false;
     pendingPrimaryAuthRef.current = false;
     pinAuthUidRef.current = "";
+    pinAuthIdTokenRef.current = "";
     setLoginError("");
     if (firebaseAuth?.currentUser) void signOut(firebaseAuth);
   }
@@ -874,6 +882,8 @@ function App() {
     }
     setAuthBusy(true);
     pendingPrimaryAuthRef.current = true;
+    pinAuthUidRef.current = "";
+    pinAuthIdTokenRef.current = "";
     setLoginError("");
     setAuthNotice("");
     try {
@@ -1101,6 +1111,8 @@ function App() {
         body: JSON.stringify({ phoneNumber: phone.number, code: loginCode.trim() }),
       });
       pendingPrimaryAuthRef.current = true;
+      pinAuthUidRef.current = "";
+      pinAuthIdTokenRef.current = "";
       await signInWithCustomToken(firebaseAuth, result.customToken);
       setLoginCode("");
     } catch (error) {
@@ -1114,7 +1126,8 @@ function App() {
   async function completePinAuthentication(event: React.FormEvent) {
     event.preventDefault();
     const user = firebaseAuth?.currentUser;
-    if (!user) {
+    const uid = pinAuthUidRef.current || user?.uid;
+    if (!uid || (!user && !pinAuthIdTokenRef.current)) {
       setAuthStage("token");
       setLoginError("Your sign-in expired. Start again with Google or a 4-digit token.");
       return;
@@ -1129,16 +1142,23 @@ function App() {
     setLoginError("");
     setAuthNotice("");
     try {
+      const idToken = pinAuthIdTokenRef.current || (user ? await user.getIdToken() : "");
+      if (!idToken) {
+        setAuthStage("token");
+        setLoginError("Your sign-in expired. Start again with Google or a 4-digit token.");
+        return;
+      }
       await api("/api/auth/session", {
         method: "POST",
         body: JSON.stringify({
-          idToken: await user.getIdToken(),
+          idToken,
           pin: pinValue,
           setupPin: pinSetupRequired,
         }),
       });
       pinAuthUidRef.current = "";
-      accountUidRef.current = user.uid;
+      pinAuthIdTokenRef.current = "";
+      accountUidRef.current = uid;
       setPinValue("");
       setPinConfirmation("");
       setPinSetupRequired(false);
@@ -1154,6 +1174,7 @@ function App() {
   function restartPrimarySignIn() {
     pendingPrimaryAuthRef.current = false;
     pinAuthUidRef.current = "";
+    pinAuthIdTokenRef.current = "";
     setPinValue("");
     setPinConfirmation("");
     setAuthStage("token");
@@ -1175,6 +1196,7 @@ function App() {
       accountUidRef.current = "";
       pendingPrimaryAuthRef.current = false;
       pinAuthUidRef.current = "";
+      pinAuthIdTokenRef.current = "";
       await api("/api/logout", { method: "POST" });
       if (firebaseAuth) await signOut(firebaseAuth);
       clearAccountState();
@@ -1217,7 +1239,7 @@ function App() {
   }
 
   if (statusLoading && status === null) {
-    return <GatePage title="Connecting to PulseOptimus Prime" detail="Checking private workspace configuration…" />;
+    return <GatePage title="Connecting to Chayas" detail="Checking private workspace configuration…" />;
   }
   if (!status?.appReady) {
     return <GatePage title="Workspace setup required" detail={status?.error ?? pageError ?? "Configure the server environment before continuing."} />;
@@ -1228,7 +1250,7 @@ function App() {
     return (
       <div className="auth-page">
         <section className="auth-card">
-          <div className="brand auth-brand"><div className="brand-mark">P</div><div><strong>PulseOptimus</strong><small>PRIME · INDIA MARKETS</small></div></div>
+          <div className="brand auth-brand"><div className="brand-mark">C</div><div><strong>Chayas</strong><small>INDIA MARKETS · AI ANALYSIS</small></div></div>
           {!pinStage && !tokenRequestStage && <div className="auth-mode" role="tablist" aria-label="Account action">
             <button type="button" role="tab" aria-selected={authMode === "signin"} className={authMode === "signin" ? "active" : ""} onClick={switchToSignIn}>Sign in</button>
             <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => { setAuthMode("signup"); setAuthStage("token"); setLoginError(""); }}>Register</button>
@@ -1328,7 +1350,7 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand"><div className="brand-mark">P</div><div><strong>PulseOptimus</strong><small>PRIME · INDIA MARKETS</small></div></div>
+        <div className="brand"><div className="brand-mark">C</div><div><strong>Chayas</strong><small>INDIA MARKETS · AI ANALYSIS</small></div></div>
         <div className="side-label">WORKSPACE</div>
         <nav className="main-nav" aria-label="Main navigation">
           <NavButton active={page === "home"} icon="⌂" label="Home" onClick={() => choosePage("home")} />
@@ -1463,7 +1485,7 @@ function App() {
             </section>
           </div>
         )}
-        <footer className="footer"><span>PulseOptimus Prime · Upstox market data</span><span>Paper simulation only · Not investment advice</span></footer>
+        <footer className="footer"><span>Chayas · Upstox market data</span><span>Paper simulation only · Not investment advice</span></footer>
       </main>
       {showChain && activeInstrument && <OptionChainModal instrument={activeInstrument} price={price} rows={chainRows} expiries={chainExpiries} loading={chainLoading} error={chainError} expiry={chainExpiry} onExpiryChange={setChainExpiry} onClose={() => setShowChain(false)} />}
       {showConnect && <ConnectModal status={status} onClose={() => setShowConnect(false)} onConnect={() => { window.location.href = "/api/auth/upstox"; }} />}
@@ -1473,7 +1495,7 @@ function App() {
 }
 
 function GatePage({ title, detail }: { title: string; detail: string }) {
-  return <div className="auth-page"><section className="auth-card"><div className="brand auth-brand"><div className="brand-mark">P</div><div><strong>PulseOptimus</strong><small>PRIME · INDIA MARKETS</small></div></div><h1>{title}</h1><p>{detail}</p></section></div>;
+  return <div className="auth-page"><section className="auth-card"><div className="brand auth-brand"><div className="brand-mark">C</div><div><strong>Chayas</strong><small>INDIA MARKETS · AI ANALYSIS</small></div></div><h1>{title}</h1><p>{detail}</p></section></div>;
 }
 
 function NavButton({ active, icon, label, onClick }: { active: boolean; icon: string; label: string; onClick: () => void }) {

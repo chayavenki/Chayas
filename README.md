@@ -1,15 +1,15 @@
-# PulseOptimus Prime
+# Chayas
 
-PulseOptimus Prime is an India-market analysis and paper-trading workspace backed by Upstox market data. It supports Firebase sign-in/sign-up with Google or mobile SMS verification, Upstox OAuth, live quotes and ticks, historical candles, option-chain responses, and paper-only position simulation. It does not submit broker orders or generate sample prices.
+Chayas is an India-market analysis and paper-trading workspace backed by Upstox market data. It supports Firebase sign-in/sign-up with Google or mobile SMS verification, Upstox OAuth, live quotes and ticks, historical candles, option-chain responses, and paper-only position simulation. It does not submit broker orders or generate sample prices.
 
 ## Application name and URL
 
-- Display name: **PulseOptimus Prime**
-- Application/Cloud Run base name: `pulseoptimus-prime`
+- Display name: **Chayas**
+- Application/Cloud Run base name: `chayas`
 - GitHub repository: `chayavenki/Chayas`
-- Requested hosted URL: `https://pulseoptimus-prime.ai.studio/`
+- Requested AI Studio URL: `https://chayas.ai.studio/`
 
-The requested URL is controlled by its hosting provider and must be mapped to the deployed service there. Otherwise, use the generated Cloud Run URL. Set `APP_BASE_URL` and `UPSTOX_REDIRECT_URI` to the final public origin.
+The free `.ai.studio` subdomain is assigned from the app's Google AI Studio **Publish** panel and is first-come, first-served. Claim `chayas` there and publish the app to activate the requested URL. Until then, use the generated Cloud Run URL. Set `APP_BASE_URL` and `UPSTOX_REDIRECT_URI` to the final public origin.
 
 ## Firebase setup
 
@@ -77,7 +77,7 @@ Cloud Run, Cloud Build, Secret Manager, Firestore, and SMS are not guaranteed to
 5. Deploy from this directory. Replace the Firebase values with the Firebase web app configuration:
 
    ```powershell
-   gcloud run deploy pulseoptimus-prime `
+   gcloud run deploy chayas `
      --source . `
      --project YOUR_GCP_PROJECT_ID `
      --region asia-south1 `
@@ -94,22 +94,22 @@ Cloud Run, Cloud Build, Secret Manager, Firestore, and SMS are not guaranteed to
 6. Get the Cloud Run service origin:
 
    ```powershell
-   gcloud run services describe pulseoptimus-prime --project YOUR_GCP_PROJECT_ID --region asia-south1 --format="value(status.url)"
+   gcloud run services describe chayas --project YOUR_GCP_PROJECT_ID --region asia-south1 --format="value(status.url)"
    ```
 
    Update `APP_BASE_URL` to that origin and set `UPSTOX_REDIRECT_URI` to `<origin>/api/auth/callback` after registering the exact URI in the Upstox developer console. Add the final origin to Firebase's authorized domains, then update the service:
 
    ```powershell
-   gcloud run services update pulseoptimus-prime `
+   gcloud run services update chayas `
      --project YOUR_GCP_PROJECT_ID `
      --region asia-south1 `
      --update-env-vars APP_BASE_URL=https://YOUR_SERVICE_OR_CUSTOM_DOMAIN,UPSTOX_REDIRECT_URI=https://YOUR_SERVICE_OR_CUSTOM_DOMAIN/api/auth/callback
    ```
 
-   If mapping the requested `pulseoptimus-prime.ai.studio` host, use that final origin instead.
+   After claiming the `.ai.studio` subdomain in AI Studio, use that final origin instead.
 7. Configure the Cloud Scheduler job described above and open the service URL to verify registration, email/SMS delivery, admin approval, Google sign-in, requested/daily token sign-in, same-day PIN, Firestore checkpoint loading, and Upstox OAuth separately. A configured Firebase project, OTP delivery providers, and Cloud Run identity are required; market data additionally requires valid Upstox credentials and permissions.
 
-Cloud Run WebSockets reconnect when the 60-minute request limit is reached. The current backend allows one Upstox streaming account per service instance; it is not a multi-broker-account market-data relay.
+Cloud Run WebSockets reconnect when the 60-minute request limit is reached. Each approved app user can authorize their own Upstox account. The server keeps market-data streams and subscriptions isolated per app user; users still need their own valid Upstox authorization, and Upstox/API quotas and Cloud Run instance limits apply.
 
 ## Live analysis agents and model storage
 
