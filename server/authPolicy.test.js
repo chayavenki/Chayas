@@ -7,6 +7,8 @@ import {
   indiaDateKey,
   isAdminIdentity,
   isFourDigitLoginCode,
+  isUsDaylightSavingTime,
+  nextIndiaCommodityMarketClose,
   nextIndiaMidnight,
   normalizePhoneNumber,
   sessionExpiry,
@@ -46,16 +48,16 @@ test("IST date and midnight boundaries are calculated across UTC dates", () => {
   assert.equal(indiaDateKey(Date.UTC(2026, 11, 19, 18, 30)), "2026-12-20");
 });
 
-test("session expiry is bounded by one hour, Firebase authentication age, and IST midnight", () => {
-  const beforeMidnightIst = Date.UTC(2026, 11, 19, 18, 0);
-  const expiresAt = sessionExpiry(beforeMidnightIst, beforeMidnightIst / 1000, beforeMidnightIst / 1000 + 3600);
-  assert.equal(expiresAt, Date.UTC(2026, 11, 19, 18, 30));
-  assert.equal(
-    sessionExpiry(
-      Date.UTC(2026, 11, 19, 17, 0),
-      Date.UTC(2026, 11, 19, 16, 40) / 1000,
-      Date.UTC(2026, 11, 19, 18, 0) / 1000,
-    ),
-    Date.UTC(2026, 11, 19, 17, 40),
-  );
+test("session expiry follows the applicable MCX evening close, not one hour or Firebase token expiry", () => {
+  // December is US standard time: 11:30 PM IST (18:00 UTC).
+  const winterBeforeClose = Date.UTC(2026, 11, 19, 17, 0);
+  assert.equal(isUsDaylightSavingTime(winterBeforeClose), false);
+  assert.equal(sessionExpiry(winterBeforeClose, 0, 1), Date.UTC(2026, 11, 19, 18, 0));
+  // After the close, the next daily close is used.
+  assert.equal(nextIndiaCommodityMarketClose(Date.UTC(2026, 11, 19, 18, 1)), Date.UTC(2026, 11, 20, 18, 0));
+
+  // July is US daylight time: 11:55 PM IST (18:25 UTC).
+  const summerBeforeClose = Date.UTC(2026, 6, 19, 17, 0);
+  assert.equal(isUsDaylightSavingTime(summerBeforeClose), true);
+  assert.equal(sessionExpiry(summerBeforeClose), Date.UTC(2026, 6, 19, 18, 25));
 });
