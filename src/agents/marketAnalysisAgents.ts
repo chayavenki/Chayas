@@ -1,5 +1,6 @@
 import type { Candle, Quote } from "../market";
 import type { LiveTickModelSnapshot } from "../models/liveTickModels";
+import { technicalSnapshot } from "./technicalIndicators";
 
 export type MarketBias = "bullish" | "bearish" | "neutral";
 
@@ -157,6 +158,20 @@ function modelAgent(context: MarketAgentContext): AgentFinding {
   return finding(context, "model", "Model ensemble", "Compare online neural and logistic models", "ready", bias, Math.min(0.5, Math.abs(average - 0.5)), detail);
 }
 
+
+function technicalAgent(context: MarketAgentContext): AgentFinding {
+  const indicators = technicalSnapshot(context.candles);
+  const { ema9, ema21, rsi14, atr14, vwap, relativeVolume } = indicators;
+  if ([ema9, ema21, rsi14, atr14, vwap].some((value) => value === null)) {
+    return finding(context, "technical", "Technical indicators", "Confirm EMA, RSI, ATR and VWAP alignment", "warming", "neutral", null, "Waiting for at least 21 valid candles and usable volume.");
+  }
+  const bullish = ema9! > ema21! && context.price > vwap! && rsi14! >= 50 && rsi14! < 70;
+  const bearish = ema9! < ema21! && context.price < vwap! && rsi14! <= 50 && rsi14! > 30;
+  const bias = bullish ? "bullish" : bearish ? "bearish" : "neutral";
+  const detail = `EMA9 ${ema9!.toFixed(2)} / EMA21 ${ema21!.toFixed(2)}; RSI14 ${rsi14!.toFixed(1)}; VWAP ${vwap!.toFixed(2)}; ATR14 ${atr14!.toFixed(2)}; relative volume ${relativeVolume === null ? "unavailable" : relativeVolume.toFixed(2) + "×"}.`;
+  return finding(context, "technical", "Technical indicators", "Confirm EMA, RSI, ATR and VWAP alignment", "ready", bias, bias === "neutral" ? 0.2 : 0.65, detail);
+}
+
 function dataQualityAgent(context: MarketAgentContext): AgentFinding {
   const ageMs = Date.now() - context.quote.receivedAt;
   const fresh = ageMs >= 0 && ageMs < 60_000;
@@ -175,6 +190,7 @@ const marketAgents: MarketAgent[] = [
   structureAgent,
   openInterestAgent,
   volumeAgent,
+  technicalAgent,
   modelAgent,
   dataQualityAgent,
 ];
