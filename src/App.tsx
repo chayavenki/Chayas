@@ -34,6 +34,7 @@ import {
   type AgentAnalysis,
 } from "./agents/marketAnalysisAgents";
 import { evaluateTradeGate } from "./agents/tradeDecision";
+import { analyzeOptionChain } from "./agents/derivativesIntelligence";
 
 type Page = "home" | "equity" | "stocks" | "commodity";
 type FeedStatus = "disconnected" | "connecting" | "connected" | "error";
@@ -1711,7 +1712,7 @@ function App() {
         )}
         <footer className="footer"><span>Chayas · Upstox market data</span><span>Paper simulation only · Not investment advice</span></footer>
       </main>
-      {showChain && activeInstrument && <OptionChainModal instrument={activeInstrument} price={price} rows={chainRows} expiries={chainExpiries} loading={chainLoading} error={chainError} expiry={chainExpiry} onExpiryChange={setChainExpiry} onClose={() => setShowChain(false)} />}
+      {showChain && activeInstrument && <OptionChainModal instrument={activeInstrument} analysis={agentAnalysis} price={price} rows={chainRows} expiries={chainExpiries} loading={chainLoading} error={chainError} expiry={chainExpiry} onExpiryChange={setChainExpiry} onClose={() => setShowChain(false)} />}
       {showConnect && <ConnectModal status={status} onClose={() => setShowConnect(false)} onConnect={() => { window.location.href = "/api/auth/upstox"; }} />}
       {message && <div className="toast" role="status">{message}</div>}
     </div>
@@ -1743,7 +1744,7 @@ function MarketAgentsPanel({ analysis }: { analysis: AgentAnalysis | null }) {
   return <section className="agent-panel" aria-label="Live market analysis agents">
     <div className="agent-panel-heading">
       <b>Live analysis agents</b>
-      <span>{analysis ? `${analysis.agents.length}/6 agents · ${formatTime(analysis.updatedAt)} IST` : "Waiting for a live tick"}</span>
+      <span>{analysis ? `${analysis.agents.length}/7 agents · ${formatTime(analysis.updatedAt)} IST` : "Waiting for a live tick"}</span>
     </div>
     <div className="agent-consensus">
       <span className={`agent-bias ${consensus?.bias ?? "neutral"}`}>{consensus?.status === "warming" ? "WARMING" : (consensus?.bias ?? "neutral").toUpperCase()}</span>
@@ -1967,6 +1968,7 @@ function HomePage({
 
 function OptionChainModal({
   instrument,
+  analysis,
   price,
   rows,
   expiries,
@@ -1977,6 +1979,7 @@ function OptionChainModal({
   onClose,
 }: {
   instrument: Instrument;
+  analysis: AgentAnalysis | null;
   price: number | null;
   rows: OptionStrike[];
   expiries: string[];
@@ -1987,6 +1990,8 @@ function OptionChainModal({
   onClose: () => void;
 }) {
   const visibleRows = price === null ? rows : rows.filter((row) => Math.abs(row.strike - price) <= 500);
+  const analysisFresh = Boolean(analysis && Date.now() - analysis.updatedAt >= 0 && Date.now() - analysis.updatedAt <= 30_000 && analysis.consensus.status === "ready");
+  const optionAnalysis = analyzeOptionChain(visibleRows, analysisFresh ? analysis!.consensus.bias : "neutral");
   const value = (number: number | null, compact = false) => number === null ? "—" : compact ? fmtCompact(number) : fmtPrice(number);
   const atTheMoneyStrike = visibleRows.length > 0 && price !== null
     ? visibleRows.reduce((nearest, item) => Math.abs(item.strike - price) < Math.abs(nearest.strike - price) ? item : nearest).strike
