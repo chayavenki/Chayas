@@ -835,6 +835,51 @@ async function serveApi(request, response, url) {
       .every((key) => typeof firebaseConfig[key] === "string" && firebaseConfig[key].length > 0);
     return sendJson(response, 200, { firebaseConfig: ready ? firebaseConfig : null });
   }
+
+  if (url.pathname === "/api/access/register" && request.method === "POST") {
+    const notReady=appNotReadyReason(); if(notReady) return sendJson(response,503,{error:notReady});
+    const body=await readJsonBody(request), name=typeof body.name==="string"?body.name.trim().slice(0,80):"", email=typeof body.email==="string"?body.email.trim().toLowerCase():"", phone=normalizePhoneNumber(body.phoneNumber);
+    if(!name||!email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254||!phone) return sendJson(response,400,{error:"Enter your name, a valid email address and a valid mobile number."});
+    if(email===ADMIN_EMAIL||phone===ADMIN_PHONE) return sendJson(response,409,{error:"This contact is reserved for the administrator."});
+    try {
+      const auth=firebaseAuth();
+      const [byEmail,byPhone]=await Promise.all([
+        auth.getUserByEmail(email).catch(e=>e.code==="auth/user-not-found"?null:Promise.reject(e)),
+        auth.getUserByPhoneNumber(phone).catch(e=>e.code==="auth/user-not-found"?null:Promise.reject(e))
+      ]);
+      if(byEmail||byPhone) return sendJson(response,409,{error:"That email or mobile number is already registered."});
+      const user=await auth.createUser({email,phoneNumber:phone,displayName:name,emailVerified:false});
+      const now=Date.now();
+      await accessRef(user.uid).set({uid:user.uid,name,email,emailLower:email,phoneNumber:phone,role:"user",status:"pending",createdAtMs:now,updatedAtMs:now});
+      return sendJson(response,201,{registered:true,status:"pending"});
+    } catch(e) {
+      if(["auth/email-already-exists","auth/phone-number-already-exists"].includes(e.code)) return sendJson(response,409,{error:"That email or mobile number is already registered."});
+      throw e;
+    }
+  }
+  if (url.pathname === "/api/access/login" && request.method === "POST") {
+    if(!checkLoginThrottle(request,response)) return;
+    const body=await readJsonBody(request), phone=normalizePhoneNumber(body.phoneNumber), code=typeof body.code==="string"?body.code.trim():"";
+    if(!phone||!/^\d{6}$/.test(code)){recordLoginFailure(request);return sendJson(response,400,{error:"Enter your registered mobile number and 6-digit access code."});}
+    let user=null; try{user=await firebaseAuth().getUserByPhoneNumber(phone);}catch(e){if(e.code!=="auth/user-not-found")throw e;}
+    const snap=user?await accessRef(user.uid).get():null, record=snap?.exists?snap.data():null;
+    if(!record||record.status!=="approved"||!record.userCodeSalt||!record.userCodeHash){recordLoginFailure(request);return sendJson(response,401,{error:"Mobile number or access code is incorrect, or the account is not approved."});}
+    const candidate=await pinDigest(code,record.userCodeSalt);
+    if(!safeEqual(candidate,record.userCodeHash)){recordLoginFailure(request);return sendJson(response,401,{error:"Mobile number or access code is incorrect."});}
+    loginAttempts.delete(clientIp(request));
+    const expiresAt=sessionExpiry(), maxAge=Math.max(60,Math.floor((expiresAt-Date.now())/1000));
+    setCookie(response,appCookie,appSessionValue(user.uid,expiresAt,{email:record.email,displayName:record.name,role:"user",phoneNumber:record.phoneNumber,pinConfigured:true}),maxAge);
+    return sendJson(response,200,{authenticated:true,uid:user.uid});
+  }
+  if (url.pathname === "/api/access/admin-login" && request.method === "POST") {
+    if(!checkLoginThrottle(request,response)) return;
+    const body=await readJsonBody(request), email=typeof body.email==="string"?body.email.trim().toLowerCase():"", code=typeof body.code==="string"?body.code.trim():"", configured=process.env.ADMIN_LOGIN_CODE??"";
+    if(email!==ADMIN_EMAIL||!/^\d{6}$/.test(code)||!/^\d{6}$/.test(configured)||!safeEqual(code,configured)){recordLoginFailure(request);return sendJson(response,401,{error:"Admin email or access code is incorrect."});}
+    let user;try{user=await firebaseAuth().getUserByEmail(ADMIN_EMAIL);}catch(e){if(e.code==="auth/user-not-found")return sendJson(response,503,{error:"The Admin Firebase account must sign in once with Google before using this login."});throw e;}
+    const expiresAt=sessionExpiry(),maxAge=Math.max(60,Math.floor((expiresAt-Date.now())/1000));
+    setCookie(response,appCookie,appSessionValue(user.uid,expiresAt,{email:ADMIN_EMAIL,displayName:user.displayName??"Administrator",role:"admin",phoneNumber:user.phoneNumber??null,pinConfigured:true}),maxAge);
+    loginAttempts.delete(clientIp(request));return sendJson(response,200,{authenticated:true,uid:user.uid});
+  }
   if (url.pathname === "/api/auth/pin/status" && request.method === "POST") {
     const notReady = appNotReadyReason();
     if (notReady) return sendJson(response, 503, { error: notReady });
@@ -1248,59 +1293,31 @@ async function serveApi(request, response, url) {
     }
     return sendJson(response, failed ? 503 : 200, { dayKey, sent, failed, alreadyIssued, skipped });
   }
+
   if (url.pathname === "/api/admin/registrations" && request.method === "GET") {
-    const session = await requireAdmin(request, response);
-    if (!session) return;
-    const pending = await firestore().collection("appUsers")
-      .where("status", "==", "pending")
-      .limit(100)
-      .get();
-    const registrations = pending.docs.map((document) => {
-      const user = document.data();
-      return {
-        uid: document.id,
-        name: user.name ?? "—",
-        email: user.email ?? null,
-        emailVerified: user.emailVerified === true,
-        phoneNumber: user.phoneNumber ?? null,
-        phoneVerified: user.phoneVerified === true,
-        createdAtMs: user.createdAtMs ?? 0,
-      };
-    }).sort((left, right) => left.createdAtMs - right.createdAtMs);
-    return sendJson(response, 200, { registrations });
+    const session=await requireAdmin(request,response);if(!session)return;
+    const [pending,approved]=await Promise.all([firestore().collection("appUsers").where("status","==","pending").limit(100).get(),firestore().collection("appUsers").where("status","==","approved").limit(200).get()]);
+    const map=d=>{const u=d.data();return{uid:d.id,name:u.name??"—",email:u.email??null,phoneNumber:u.phoneNumber??null,createdAtMs:u.createdAtMs??0,hasCode:Boolean(u.userCodeHash)};};
+    return sendJson(response,200,{registrations:pending.docs.map(map).sort((x,y)=>x.createdAtMs-y.createdAtMs),approvedUsers:approved.docs.map(map).sort((x,y)=>x.name.localeCompare(y.name))});
   }
   if (url.pathname === "/api/admin/registrations" && request.method === "POST") {
-    const session = await requireAdmin(request, response);
-    if (!session) return;
-    const body = await readJsonBody(request);
-    const uid = typeof body.uid === "string" ? body.uid : "";
-    const decision = body.decision;
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid) || !["approve", "deny"].includes(decision)) {
-      return sendJson(response, 400, { error: "Provide a valid user and approval decision." });
+    const session=await requireAdmin(request,response);if(!session)return;
+    const body=await readJsonBody(request),uid=typeof body.uid==="string"?body.uid:"",action=body.action??body.decision;
+    if(!/^[A-Za-z0-9_-]{1,128}$/.test(uid)||!["approve","deny","reset-code","block"].includes(action))return sendJson(response,400,{error:"Provide a valid user and Admin action."});
+    const ref=accessRef(uid),snap=await ref.get();if(!snap.exists||snap.get("role")==="admin")return sendJson(response,404,{error:"User account was not found."});
+    const current=snap.data();
+    if(action==="deny"||action==="block"){
+      const status=action==="deny"?"denied":"blocked";
+      await ref.set({status,userCodeSalt:FieldValue.delete(),userCodeHash:FieldValue.delete(),updatedAtMs:Date.now(),blockedAtMs:Date.now(),blockedBy:session.uid},{merge:true});
+      try{await firebaseAuth().updateUser(uid,{disabled:true});}catch{}
+      return sendJson(response,200,{updated:true,status});
     }
-    const ref = accessRef(uid);
-    const result = await firestore().runTransaction(async (transaction) => {
-      const registration = await transaction.get(ref);
-      if (!registration.exists || registration.get("status") !== "pending") return "not-pending";
-      if (decision === "approve" && registration.get("email") && registration.get("emailVerified") !== true) {
-        return "email-unverified";
-      }
-      transaction.update(ref, {
-        status: decision === "approve" ? "approved" : "denied",
-        role: "user",
-        decidedAtMs: Date.now(),
-        decidedBy: session.uid,
-        updatedAtMs: Date.now(),
-      });
-      return "updated";
-    });
-    if (result !== "updated") {
-      const message = result === "email-unverified"
-        ? "Verify the registration email before approving this account."
-        : "This registration is no longer pending.";
-      return sendJson(response, 409, { error: message });
-    }
-    return sendJson(response, 200, { updated: true, uid, status: decision === "approve" ? "approved" : "denied" });
+    if(action==="approve"&&current.status!=="pending")return sendJson(response,409,{error:"This registration is no longer pending."});
+    if(action==="reset-code"&&current.status!=="approved")return sendJson(response,409,{error:"Only approved users can have their code reset."});
+    const code=String(randomInt(100000,1000000)),salt=randomBytes(16).toString("base64url"),hash=await pinDigest(code,salt);
+    await ref.set({status:"approved",role:"user",userCodeSalt:salt,userCodeHash:hash,codeIssuedAtMs:Date.now(),decidedAtMs:Date.now(),decidedBy:session.uid,updatedAtMs:Date.now()},{merge:true});
+    try{await firebaseAuth().updateUser(uid,{disabled:false});}catch{}
+    return sendJson(response,200,{updated:true,status:"approved",code});
   }
   if (url.pathname === "/api/paper-state" && ["GET", "PUT"].includes(request.method)) {
     if (!hasAppAccess(request, response)) return;
