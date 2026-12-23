@@ -133,7 +133,7 @@ function candidate(
   if (!Number.isFinite(strike.strike) || strike.strike <= 0) {
     return { value: null, reasons: [`${side} contract has an invalid strike.`] };
   }
-  const required = [leg.ltp, leg.volume, leg.oi, leg.bid, leg.ask, leg.delta, leg.iv];
+  const required = [leg.ltp, leg.volume, leg.oi, leg.bid, leg.ask, leg.bidQuantity, leg.askQuantity, leg.delta, leg.iv];
   if (required.some((value) => value === null || !Number.isFinite(value))) {
     return { value: null, reasons: [`${side} contract has incomplete quote or Greeks data.`] };
   }
@@ -144,7 +144,9 @@ function candidate(
   const oi = leg.oi!;
   const delta = leg.delta!;
   const iv = leg.iv!;
-  if (ltp <= 0 || bid <= 0 || ask < bid || ask <= 0 || volume < 0 || oi < 0 || iv < 0 || Math.abs(delta) > 1) {
+  const bidQuantity = leg.bidQuantity!;
+  const askQuantity = leg.askQuantity!;
+  if (ltp <= 0 || bid <= 0 || ask < bid || ask <= 0 || bidQuantity <= 0 || askQuantity <= 0 || volume < 0 || oi < 0 || iv < 0 || Math.abs(delta) > 1) {
     return { value: null, reasons: [`${side} contract has invalid market data.`] };
   }
   const spreadPercent = ((ask - bid) / ((ask + bid) / 2)) * 100;
