@@ -3,6 +3,7 @@ import type { Candle, Timeframe } from "./market";
 import {
   DEFAULT_BACKTEST_CONFIG,
   runEmaBacktest,
+  runWalkForwardBacktest,
   type BacktestConfig,
 } from "./agents/backtesting";
 
@@ -27,6 +28,7 @@ export function BacktestingPanel({ instrumentKey, symbol, connected, defaultTime
   const [error, setError] = useState("");
   const [config, setConfig] = useState<BacktestConfig>(DEFAULT_BACKTEST_CONFIG);
   const result = useMemo(() => runEmaBacktest(candles, config), [candles, config]);
+  const walkForward = useMemo(() => runWalkForwardBacktest(candles, config, 3), [candles, config]);
 
   useEffect(() => {
     if (!connected || !instrumentKey) {
@@ -97,6 +99,8 @@ export function BacktestingPanel({ instrumentKey, symbol, connected, defaultTime
         <div className="backtest-subline">Quantity step: <b>{config.quantityStep}</b> units · Final simulated capital: <b>{money(result.finalCapital)}</b> · Average trade: <b>{money(result.averageTradePnl)}</b></div>
         {result.trades.length > 0 ? <div className="backtest-table-wrap"><table className="backtest-table"><thead><tr><th>Side</th><th>Entry</th><th>Exit</th><th>Units</th><th>Entry price</th><th>Exit price</th><th>Net P&amp;L</th></tr></thead><tbody>{result.trades.slice(-30).reverse().map((trade, index) => <tr key={`${trade.entryTime}-${index}`}><td>{trade.side}</td><td>{new Date(trade.entryTime).toLocaleString("en-IN")}</td><td>{new Date(trade.exitTime).toLocaleString("en-IN")}</td><td>{trade.quantity}</td><td>{money(trade.entryPrice)}</td><td>{money(trade.exitPrice)}</td><td className={trade.netPnl >= 0 ? "positive" : "negative"}>{money(trade.netPnl)}</td></tr>)}</tbody></table><div className="microcopy">Showing the latest 30 of {result.trades.length} simulated trades.</div></div> : <div className="empty-positions">No EMA crossover trades occurred in the loaded history.</div>}
       </>}
+      {walkForward.status === "ready" && <div className="backtest-walkforward"><h4>Walk-forward · 3 expanding folds</h4><div className="backtest-metrics"><div className="metric"><span>AVERAGE OUT-OF-SAMPLE RETURN</span><b className={walkForward.averageNetReturnPercent >= 0 ? "positive" : "negative"}>{walkForward.averageNetReturnPercent.toFixed(2)}%</b></div><div className="metric"><span>PROFITABLE FOLDS</span><b>{walkForward.profitableFolds} / {walkForward.folds.length}</b></div><div className="metric"><span>AVERAGE FOLD DRAWDOWN</span><b>{walkForward.averageMaxDrawdownPercent.toFixed(2)}%</b></div><div className="metric"><span>OUT-OF-SAMPLE TRADES</span><b>{walkForward.totalTrades}</b></div></div><div className="microcopy">{walkForward.notes.join(" ")}</div><div className="backtest-table-wrap"><table className="backtest-table"><thead><tr><th>Fold</th><th>Training bars</th><th>Test bars</th><th>Trades</th><th>Net return</th></tr></thead><tbody>{walkForward.folds.map((fold) => <tr key={fold.index}><td>{fold.index}</td><td>{fold.trainingCandles}</td><td>{fold.testingCandles}</td><td>{fold.result.trades.length}</td><td className={fold.result.netReturnPercent >= 0 ? "positive" : "negative"}>{fold.result.netReturnPercent.toFixed(2)}%</td></tr>)}</tbody></table></div></div>}
+      {walkForward.status !== "ready" && !loading && <div className="empty-positions">Walk-forward evaluation: {walkForward.notes.join(" ")}</div>}
       <ul className="backtest-notes">{(result.status === "ready" ? result.notes : ["Results are not available until enough valid candles are loaded."]).map((note) => <li key={note}>{note}</li>)}</ul>
       <p className="microcopy">This backtest currently supports underlying price candles only. CE/PE option-chain contracts require a separate historical options dataset and expiry-aware execution model; they are not represented by these results.</p>
     </section>
