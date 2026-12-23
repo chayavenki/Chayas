@@ -546,7 +546,7 @@ function App() {
       }
     });
     return unsubscribe;
-  }, [clearAccountState, firebaseAuth, flushModelCheckpoints, flushPaperState, refreshStatus]);
+  }, [clearAccountState, firebaseAuth, flushModelCheckpoints, refreshStatus]);
 
   useEffect(() => {
     const expiresAt = status?.authenticated ? status.user?.expiresAt : undefined;
@@ -570,7 +570,7 @@ function App() {
       })();
     }, Math.max(0, expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [clearAccountState, firebaseAuth, flushPaperState, status?.authenticated, status?.user?.expiresAt]);
+  }, [clearAccountState, firebaseAuth, status?.authenticated, status?.user?.expiresAt]);
 
   useEffect(() => {
     timeframeRef.current = timeframe;
@@ -612,7 +612,7 @@ function App() {
     return () => { cancelled = true; };
   }, [status?.authenticated, status?.user?.uid]);
 
-  const flushPaperState = useCallback(async () => {
+  async function flushPaperState() {
     const uid = status?.authenticated ? status.user?.uid : "";
     if (!uid || paperStateLoadedUidRef.current !== uid) return;
     if (paperSaveTimerRef.current !== null) {
@@ -628,7 +628,7 @@ function App() {
     });
     paperSavePromiseRef.current = write;
     await write;
-  }, [status?.authenticated, status?.user?.uid]);
+  }
 
   useEffect(() => {
     const uid = status?.authenticated ? status.user?.uid : "";
