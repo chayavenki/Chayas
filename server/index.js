@@ -1341,6 +1341,13 @@ async function serveApi(request, response, url) {
       const status=action==="deny"?"denied":"blocked";
       await ref.set({status,userCodeSalt:FieldValue.delete(),userCodeHash:FieldValue.delete(),updatedAtMs:Date.now(),blockedAtMs:Date.now(),blockedBy:session.uid},{merge:true});
       try{await firebaseAuth().updateUser(uid,{disabled:true});}catch{}
+      if (action === "block") {
+        profileCache.delete(uid);
+        marketStreamManager.stop(uid);
+        for (const client of marketClients) {
+          if (client.uid === uid) client.socket.close(1008, "Account blocked by administrator");
+        }
+      }
       return sendJson(response,200,{updated:true,status});
     }
     if(action==="approve"&&current.status!=="pending")return sendJson(response,409,{error:"This registration is no longer pending."});
