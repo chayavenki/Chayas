@@ -189,7 +189,7 @@ function App() {
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [loginError, setLoginError] = useState("");
-  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [authMode, setAuthMode] = useState<"signin" | "signup" | "admin">("signin");\n  const [adminEmail, setAdminEmail] = useState("venki.chaya@gmail.com");\n  const [adminCode, setAdminCode] = useState("");
   const [authStage, setAuthStage] = useState<"token" | "request-token" | "pin">("token");
   const [authBusy, setAuthBusy] = useState(false);
   const [authNotice, setAuthNotice] = useState("");
@@ -545,6 +545,11 @@ function App() {
       setLoginError("");
       try {
         if (!user) {
+          const existingSession = await refreshStatus();
+          if (existingSession?.authenticated && existingSession.user?.uid) {
+            accountUidRef.current = existingSession.user.uid;
+            return;
+          }
           pendingPrimaryAuthRef.current = false;
           if (!pinAuthUidRef.current) pinAuthIdTokenRef.current = "";
           if (accountUidRef.current) {
@@ -1586,111 +1591,64 @@ function App() {
     setMessage(`Paper ${position.symbol} position closed at ${fmtPrice(closingPrice)} using a fresh quote.`);
   }
 
+
+  async function submitSimpleRegistration(event: React.FormEvent) {
+    event.preventDefault(); const phone=parseEnteredPhone(phoneNumber);
+    if(!registrationName.trim()||!registrationEmail.trim()||!phone){setLoginError("Enter your name, email and a valid mobile number.");return;}
+    setAuthBusy(true);setLoginError("");setAuthNotice("");
+    try { await api("/api/access/register",{method:"POST",body:JSON.stringify({name:registrationName.trim(),email:registrationEmail.trim(),phoneNumber:phone.number})});setAuthNotice("Registration received. Your account is pending Admin approval. The Admin will share your access code manually.");setAuthMode("signin");setLoginPhoneNumber(phone.number);setRegistrationName("");setRegistrationEmail("");setPhoneNumber(""); }
+    catch(e){setLoginError(e instanceof Error?e.message:"Registration could not be submitted.");} finally{setAuthBusy(false);}
+  }
+  async function submitSimpleUserLogin(event: React.FormEvent) {
+    event.preventDefault();const phone=parseEnteredPhone(loginPhoneNumber);
+    if(!phone||!/^\d{6}$/.test(loginCode.trim())){setLoginError("Enter your registered mobile number and 6-digit access code.");return;}
+    setAuthBusy(true);setLoginError("");setAuthNotice("");
+    try { await api("/api/access/login",{method:"POST",body:JSON.stringify({phoneNumber:phone.number,code:loginCode.trim()})});const current=await refreshStatus();accountUidRef.current=current?.user?.uid??"";setLoginCode(""); }
+    catch(e){setLoginError(e instanceof Error?e.message:"Could not sign in.");}finally{setAuthBusy(false);}
+  }
+  async function submitSimpleAdminLogin(event: React.FormEvent) {
+    event.preventDefault();if(!/^\d{6}$/.test(adminCode)){setLoginError("Enter the 6-digit Admin access code.");return;}
+    setAuthBusy(true);setLoginError("");setAuthNotice("");
+    try { await api("/api/access/admin-login",{method:"POST",body:JSON.stringify({email:adminEmail,code:adminCode})});const current=await refreshStatus();accountUidRef.current=current?.user?.uid??"";setAdminCode(""); }
+    catch(e){setLoginError(e instanceof Error?e.message:"Admin sign-in failed.");}finally{setAuthBusy(false);}
+  }
+
   if (statusLoading && status === null) {
     return <GatePage title="Connecting to Chayas" detail="Checking private workspace configuration…" />;
   }
   if (!status?.appReady) {
     return <GatePage title="Workspace setup required" detail={status?.error ?? pageError ?? "Configure the server environment before continuing."} />;
   }
+
   if (!status.authenticated) {
-    const pinStage = authStage === "pin";
-    const tokenRequestStage = authStage === "request-token";
-    return (
-      <div className="auth-page">
-        <section className="auth-card">
-          <div className="brand auth-brand"><div className="brand-mark">C</div><div><strong>Chayas</strong><small>INDIA MARKETS · AI ANALYSIS</small></div></div>
-          {!pinStage && !tokenRequestStage && <div className="auth-mode" role="tablist" aria-label="Account action">
-            <button type="button" role="tab" aria-selected={authMode === "signin"} className={authMode === "signin" ? "active" : ""} onClick={switchToSignIn}>Sign in</button>
-            <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => { setAuthMode("signup"); setAuthStage("token"); setLoginError(""); }}>Register</button>
-          </div>}
-          <h1>{pinStage
-            ? isAdminPin ? "Admin access code" : pinSetupRequired ? "Set your PIN" : "Verify your PIN"
-            : tokenRequestStage ? "Request a login token"
-              : emailVerificationPending ? "Verify your email"
-                : phoneConfirmation ? "Verify your phone"
-                  : authMode === "signup" ? "Create your account" : "Enter OTP/Token"}</h1>
-          <p>{emailVerificationPending
-            ? `Enter the 6-digit code sent to ${registrationEmail}. Registration remains pending until an administrator approves it.`
-            : phoneConfirmation
-              ? `Enter the SMS verification code sent to ${phoneNumber}.`
-              : pinStage
-                ? isAdminPin
-                  ? "Your administrator sign-in is verified. Enter your 6-digit Admin access code to continue."
-                  : pinSetupRequired
-                    ? "Your Google or token sign-in is verified. Set a 6-digit PIN to finish signing in."
-                    : "Your Google or token sign-in is verified. Enter your 6-digit PIN to continue."
-                : tokenRequestStage
-                  ? "Enter your mobile number and we will send a 4-digit login token."
-                  : authMode === "signup"
-                    ? "Verify your mobile number to request access. Email is optional; when supplied, it must also be verified."
-                    : "Enter your 4-digit SMS token or today's token. Google sign-in is also available."}</p>
-          {!firebaseAuth && <div className="auth-error" role="alert">{pageError || "Firebase authentication configuration is missing or still loading. Configure the Firebase environment values and refresh."}</div>}
-          {loginError && <div className="auth-error" role="alert">{loginError}</div>}
-          {authNotice && <div className="auth-success" role="status">{authNotice}</div>}
-          {pinStage ? (
-            <>
-              <form onSubmit={(event) => void completePinAuthentication(event)}>
-                <label>{isAdminPin ? "Admin access code" : pinSetupRequired ? "Create 6-digit PIN" : "6-digit PIN"}
-                  <input type="password" inputMode="numeric" autoComplete={pinSetupRequired ? "new-password" : "current-password"} value={pinValue} onChange={(event) => setPinValue(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
-                </label>
-                {pinSetupRequired && <label>Confirm PIN
-                  <input type="password" inputMode="numeric" autoComplete="new-password" value={pinConfirmation} onChange={(event) => setPinConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
-                </label>}
-                <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : pinSetupRequired ? "Set PIN and continue" : "Verify PIN and continue"}</button>
-              </form>
-              <button className="auth-link" type="button" onClick={restartPrimarySignIn} disabled={authBusy}>Use a different sign-in method</button>
-            </>
-          ) : emailVerificationPending ? (
-            <form onSubmit={(event) => void verifyRegistrationEmail(event)}>
-              <label>Email verification code<input inputMode="numeric" autoComplete="one-time-code" value={emailVerificationCode} onChange={(event) => setEmailVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} /></label>
-              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : "Verify email and register"}</button>
-              <button className="auth-link" type="button" onClick={() => void resendRegistrationEmailCode()} disabled={authBusy}>Resend email code</button>
-              <button className="auth-link" type="button" onClick={() => void continueRegistrationWithoutEmail()} disabled={authBusy}>Continue with phone only</button>
-            </form>
-          ) : phoneConfirmation ? (
-            <form onSubmit={(event) => void confirmPhoneCode(event)}>
-              <label>SMS verification code<input inputMode="numeric" autoComplete="one-time-code" value={verificationCode} onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 8))} required minLength={4} maxLength={8} /></label>
-              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : "Verify and register"}</button>
-              <button className="auth-link" type="button" onClick={() => { setPhoneConfirmation(null); setVerificationCode(""); registrationFlowRef.current = false; }}>Use a different number</button>
-            </form>
-          ) : authMode === "signup" ? (
-            <form onSubmit={(event) => void requestPhoneCode(event)}>
-              <label>Full name<input autoComplete="name" value={registrationName} onChange={(event) => setRegistrationName(event.target.value)} required maxLength={80} /></label>
-              <label>Email (optional)<input type="email" autoComplete="email" placeholder="name@example.com" value={registrationEmail} onChange={(event) => setRegistrationEmail(event.target.value)} maxLength={254} /></label>
-              <small className="phone-region">A verified email can also be used for Google sign-in.</small>
-              <label>Mobile number<input type="tel" autoComplete="tel" inputMode="tel" placeholder="+919876543210" value={phoneNumber} onChange={(event) => setPhoneNumber(sanitizePhoneInput(event.target.value))} required /></label>
-              <small className="phone-region">{detectedPhoneRegion(phoneNumber)}</small>
-              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Sending code…" : "Send SMS verification code"}</button>
-              <small className="auth-footnote">Enter digits for Indian numbers, or include +country code for other regions. New accounts require admin approval after OTP verification.</small>
-            </form>
-          ) : tokenRequestStage ? (
-            <form onSubmit={(event) => void requestLoginCode(event)}>
-              <label>Mobile number<input type="tel" autoComplete="tel" inputMode="tel" placeholder="+919876543210" value={loginPhoneNumber} onChange={(event) => setLoginPhoneNumber(sanitizePhoneInput(event.target.value))} required /></label>
-              <small className="phone-region">{detectedPhoneRegion(loginPhoneNumber)}</small>
-              <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Sending…" : "Send"}</button>
-              <button className="auth-link" type="button" onClick={() => { setAuthStage("token"); setLoginError(""); }}>Back to sign in</button>
-            </form>
-          ) : (
-            <>
-              <form className="google-signin-form" onSubmit={(event) => { event.preventDefault(); void signInWithGoogle(); }}>
-                <button className="google-button" type="submit" disabled={authBusy || !firebaseAuth}><span aria-hidden="true">G</span>{authBusy ? "Connecting…" : "Continue with Google"}</button>
-              </form>
-              <div className="auth-divider"><span>or enter a mobile token</span></div>
-              <form onSubmit={(event) => void signInWithCode(event)}>
-                <label>Enter 4-digit OTP/Token<input inputMode="numeric" autoComplete="one-time-code" value={loginCode} onChange={(event) => setLoginCode(event.target.value.replace(/\D/g, "").slice(0, 4))} required minLength={4} maxLength={4} /></label>
-                <div className="auth-actions">
-                  <button className="secondary-button full-button" type="button" onClick={() => { setAuthStage("request-token"); setLoginError(""); setAuthNotice(""); }} disabled={authBusy || !firebaseAuth}>Request Token</button>
-                  <button className="primary-button full-button" type="submit" disabled={authBusy || !firebaseAuth}>{authBusy ? "Verifying…" : "Login"}</button>
-                </div>
-              </form>
-              <small className="auth-footnote">A 6-digit PIN is required after Google or token sign-in. Requested tokens expire in 10 minutes; daily tokens expire at midnight IST.</small>
-            </>
-          )}
-          <div id="phone-recaptcha" />
-          {authMode === "signup" && !phoneConfirmation && !emailVerificationPending && <small className="auth-footnote">Phone authentication uses Firebase SMS verification and reCAPTCHA. SMS quotas and charges may apply.</small>}
-        </section>
+    return <div className="auth-page"><section className="auth-card">
+      <div className="brand auth-brand"><div className="brand-mark">C</div><div><strong>Chayas</strong><small>INDIA MARKETS · AI ANALYSIS</small></div></div>
+      <div className="auth-mode" role="tablist" aria-label="Account action">
+        <button type="button" role="tab" aria-selected={authMode==="signin"} className={authMode==="signin"?"active":""} onClick={()=>{setAuthMode("signin");setLoginError("");}}>User login</button>
+        <button type="button" role="tab" aria-selected={authMode==="signup"} className={authMode==="signup"?"active":""} onClick={()=>{setAuthMode("signup");setLoginError("");}}>Register</button>
+        <button type="button" role="tab" aria-selected={authMode==="admin"} className={authMode==="admin"?"active":""} onClick={()=>{setAuthMode("admin");setLoginError("");}}>Admin</button>
       </div>
-    );
+      <h1>{authMode==="signup"?"Create your account":authMode==="admin"?"Admin login":"Welcome back"}</h1>
+      <p>{authMode==="signup"?"Register with your name, email and mobile number. Admin approval is required before you can sign in.":authMode==="admin"?"Use the registered Admin email and static Admin access code.":"Enter your registered mobile number and the access code shared by Admin."}</p>
+      {loginError&&<div className="auth-error" role="alert">{loginError}</div>}
+      {authNotice&&<div className="auth-success" role="status">{authNotice}</div>}
+      {authMode==="signup"?<form onSubmit={e=>void submitSimpleRegistration(e)}>
+        <label>Full name<input autoComplete="name" value={registrationName} onChange={e=>setRegistrationName(e.target.value)} required maxLength={80}/></label>
+        <label>Email address<input type="email" autoComplete="email" placeholder="name@example.com" value={registrationEmail} onChange={e=>setRegistrationEmail(e.target.value)} required maxLength={254}/></label>
+        <label>Mobile number<input type="tel" autoComplete="tel" inputMode="tel" placeholder="+919876543210" value={phoneNumber} onChange={e=>setPhoneNumber(sanitizePhoneInput(e.target.value))} required/></label>
+        <small className="phone-region">{detectedPhoneRegion(phoneNumber)}</small>
+        <button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy?"Submitting…":"Submit registration"}</button>
+      </form>:authMode==="admin"?<form onSubmit={e=>void submitSimpleAdminLogin(e)}>
+        <label>Admin email<input type="email" autoComplete="username" value={adminEmail} onChange={e=>setAdminEmail(e.target.value)} required/></label>
+        <label>Admin access code<input type="password" inputMode="numeric" autoComplete="current-password" value={adminCode} onChange={e=>setAdminCode(e.target.value.replace(/\D/g,"").slice(0,6))} required minLength={6} maxLength={6}/></label>
+        <button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy?"Signing in…":"Admin login"}</button>
+      </form>:<form onSubmit={e=>void submitSimpleUserLogin(e)}>
+        <label>Registered mobile number<input type="tel" autoComplete="tel" inputMode="tel" placeholder="+919876543210" value={loginPhoneNumber} onChange={e=>setLoginPhoneNumber(sanitizePhoneInput(e.target.value))} required/></label>
+        <label>6-digit access code<input type="password" inputMode="numeric" autoComplete="current-password" value={loginCode} onChange={e=>setLoginCode(e.target.value.replace(/\D/g,"").slice(0,6))} required minLength={6} maxLength={6}/></label>
+        <button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy?"Signing in…":"Login"}</button>
+        <small className="auth-footnote">New users must register and wait for Admin approval. Contact Admin if you forget your code.</small>
+      </form>}
+    </section></div>;
   }
 
   const currentPageTitle = page === "home" ? "Overview" : page === "equity" ? "Equity Indices" : page === "stocks" ? "Stocks" : "Commodities";
@@ -2076,56 +2034,31 @@ type PendingRegistration = {
   createdAtMs: number;
 };
 
+
+type PendingRegistration = { uid:string; name:string; email:string|null; phoneNumber:string|null; createdAtMs:number; hasCode?:boolean };
 function AdminAccessPanel() {
-  const [registrations, setRegistrations] = useState<PendingRegistration[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [busyUid, setBusyUid] = useState("");
-  const [error, setError] = useState("");
-
-  const loadRegistrations = useCallback(async () => {
-    try {
-      const result = await api<{ registrations: PendingRegistration[] }>("/api/admin/registrations");
-      setRegistrations(result.registrations);
-      setError("");
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Could not load access requests.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadRegistrations();
-    const timer = window.setInterval(() => void loadRegistrations(), 60_000);
-    return () => window.clearInterval(timer);
-  }, [loadRegistrations]);
-
-  async function decide(uid: string, decision: "approve" | "deny") {
-    setBusyUid(uid);
-    setError("");
-    try {
-      await api("/api/admin/registrations", {
-        method: "POST",
-        body: JSON.stringify({ uid, decision }),
-      });
-      await loadRegistrations();
-    } catch (decisionError) {
-      setError(decisionError instanceof Error ? decisionError.message : "Could not update this request.");
-    } finally {
-      setBusyUid("");
-    }
-  }
-
+  const [registrations,setRegistrations]=useState<PendingRegistration[]>([]),[approvedUsers,setApprovedUsers]=useState<PendingRegistration[]>([]);
+  const [loading,setLoading]=useState(true),[busyUid,setBusyUid]=useState(""),[error,setError]=useState("");
+  const [issuedCode,setIssuedCode]=useState<{name:string;code:string}|null>(null);
+  const loadRegistrations=useCallback(async()=>{try{const r=await api<{registrations:PendingRegistration[];approvedUsers:PendingRegistration[]}>("/api/admin/registrations");setRegistrations(r.registrations);setApprovedUsers(r.approvedUsers);setError("");}catch(e){setError(e instanceof Error?e.message:"Could not load users.");}finally{setLoading(false);}},[]);
+  useEffect(()=>{void loadRegistrations();const timer=window.setInterval(()=>void loadRegistrations(),60000);return()=>window.clearInterval(timer);},[loadRegistrations]);
+  async function act(uid:string,action:"approve"|"deny"|"reset-code"|"block",name:string){setBusyUid(uid);setError("");setIssuedCode(null);try{const r=await api<{code?:string}>("/api/admin/registrations",{method:"POST",body:JSON.stringify({uid,action})});if(r.code)setIssuedCode({name,code:r.code});await loadRegistrations();}catch(e){setError(e instanceof Error?e.message:"Could not update user.");}finally{setBusyUid("");}}
   return <section className="panel admin-panel">
-    <div className="panel-head"><div><h3>Access requests</h3><span className="panel-subtitle">Approve only users you have provisioned.</span></div><span className={registrations.length ? "admin-alert" : "tag-neutral"}>{registrations.length} PENDING</span></div>
-    {error && <div className="auth-error" role="alert">{error}</div>}
-    {loading ? <div className="empty-positions">Loading registrations…</div>
-      : registrations.length === 0 ? <div className="empty-positions">No pending account requests.</div>
-        : <div className="admin-registrations">{registrations.map((registration) => <div className="admin-registration" key={registration.uid}>
-          <div><b>{registration.name}</b><small>{registration.email ?? "No email provided"}{registration.email ? registration.emailVerified ? " · email verified" : " · email unverified" : ""}</small><small>{registration.phoneNumber ?? "No mobile"} · SMS {registration.phoneVerified ? "verified" : "unverified"}</small></div>
-          <small>{registration.createdAtMs ? new Date(registration.createdAtMs).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) + " IST" : "Just now"}</small>
-          <div className="admin-actions"><button className="secondary-button" type="button" disabled={busyUid === registration.uid || Boolean(registration.email && !registration.emailVerified)} onClick={() => void decide(registration.uid, "approve")}>{busyUid === registration.uid ? "Saving…" : "Approve"}</button><button className="admin-deny" type="button" disabled={busyUid === registration.uid} onClick={() => void decide(registration.uid, "deny")}>Deny</button></div>
-        </div>)}</div>}
+    <div className="panel-head"><div><h3>User access management</h3><span className="panel-subtitle">Approve users and manually share their generated access codes.</span></div><span className={registrations.length?"admin-alert":"tag-neutral"}>{registrations.length} PENDING</span></div>
+    {error&&<div className="auth-error" role="alert">{error}</div>}
+    {issuedCode&&<div className="auth-success" role="status"><b>Share this code with {issuedCode.name}:</b> <strong>{issuedCode.code}</strong><button type="button" className="text-button" onClick={()=>{void navigator.clipboard?.writeText(issuedCode.code);}}>Copy code</button><small>Shown only once. Copy or share it now.</small></div>}
+    {loading?<div className="empty-positions">Loading registrations…</div>:<>
+      <h4>Pending registrations</h4>
+      {registrations.length===0?<div className="empty-positions">No pending registrations.</div>:<div className="admin-registrations">{registrations.map(u=><div className="admin-registration" key={u.uid}>
+        <div><b>{u.name}</b><small>{u.email}</small><small>{u.phoneNumber}</small></div><small>{u.createdAtMs?new Date(u.createdAtMs).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})+" IST":"Just now"}</small>
+        <div className="admin-actions"><button className="secondary-button" type="button" disabled={busyUid===u.uid} onClick={()=>void act(u.uid,"approve",u.name)}>{busyUid===u.uid?"Saving…":"Approve + create code"}</button><button className="admin-deny" type="button" disabled={busyUid===u.uid} onClick={()=>void act(u.uid,"deny",u.name)}>Reject</button></div>
+      </div>)}</div>}
+      <h4>Approved users</h4>
+      {approvedUsers.length===0?<div className="empty-positions">No approved users yet.</div>:<div className="admin-registrations">{approvedUsers.map(u=><div className="admin-registration" key={u.uid}>
+        <div><b>{u.name}</b><small>{u.email}</small><small>{u.phoneNumber} · {u.hasCode?"Code active":"No code"}</small></div>
+        <div className="admin-actions"><button className="secondary-button" type="button" disabled={busyUid===u.uid} onClick={()=>void act(u.uid,"reset-code",u.name)}>Reset code</button><button className="admin-deny" type="button" disabled={busyUid===u.uid} onClick={()=>void act(u.uid,"block",u.name)}>Block</button></div>
+      </div>)}</div>}
+    </>}
   </section>;
 }
 
@@ -2156,7 +2089,7 @@ function HomePage({
       </div>
       <div className="panel account-panel"><div className="panel-head"><div><h3>Paper account</h3><span className="panel-subtitle">Local browser simulation · no broker orders</span></div><span className="paper-pill"><i /> PAPER</span></div><div className="balance-block"><span>AVAILABLE BALANCE</span><b>Not provided</b><small>Upstox profile API does not provide buying power or account balance.</small></div><div className="home-stat-row"><span>Open positions <b>{positions.length}</b></span><span>Today’s realized loss <b className="muted">Not tracked persistently</b></span></div></div>
     </section>
-    <PinSetupPanel configured={status.user?.pinConfigured === true} isAdmin={status.user?.role === "admin"} onSaved={onRefreshStatus} />
+    {status.user?.role === "admin" && <div className="panel security-panel"><b>Admin access</b><p>Admin login uses the static server-side code. Change it in Google Cloud Secret Manager when needed.</p></div>}
     {status.user?.role === "admin" && <AdminAccessPanel />}
     <section className="panel home-market"><div className="panel-head"><div><h3>Market watch</h3><span className="panel-subtitle">Index instrument master · quote shown only when fetched</span></div><button className="text-button" onClick={() => onNavigate("equity")}>Open market workspace →</button></div><div className="home-market-grid">{instruments.map((item) => {const quote = quotes[item.instrumentKey]; return <div className="home-market-card" key={item.instrumentKey}><span>{item.symbol}</span><b>{quote ? `₹${fmtPrice(quote.lastPrice)}` : "—"}</b><small>{quote ? formatTime(quote.lastTradeTime ?? quote.receivedAt) + " IST" : "No quote loaded"}</small></div>;})}</div>{instruments.length === 0 && <div className="empty-positions">Connect Upstox to load the official index instrument master.</div>}</section>
     <section className="panel onboarding-panel"><div className="onboarding-icon">ⓘ</div><div><h3>Execution is disabled</h3><p>This build supports official Upstox market data and paper-only position simulation. It does not submit live orders, make win-rate claims, or provide guaranteed targets. Verify exchange and broker requirements before using any automated trading system.</p></div></section>
