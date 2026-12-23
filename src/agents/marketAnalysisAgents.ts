@@ -208,6 +208,7 @@ const marketAgents: MarketAgent[] = [
   openInterestAgent,
   volumeAgent,
   technicalAgent,
+  smartMoneyAgent,
   modelAgent,
   dataQualityAgent,
 ];
