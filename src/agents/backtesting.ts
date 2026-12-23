@@ -109,7 +109,6 @@ export function runEmaBacktest(
 
   const feeRate = config.feeBpsPerSide / 10_000;
   const slippageRate = config.slippageBpsPerSide / 10_000;
-  const executionRate = feeRate + slippageRate;
   let capital = config.initialCapital;
   let position: OpenPosition | null = null;
   const trades: BacktestTrade[] = [];
