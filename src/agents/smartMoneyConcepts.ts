@@ -2,7 +2,7 @@ import type { Candle } from "../market";
 import { atr } from "./technicalIndicators";
 
 export type SmartMoneyDirection = "bullish" | "bearish" | "neutral";
-export type SmartMoneyState = "confirmed" | "watching" | "not-detected" | "warming";
+export type SmartMoneyState = "confirmed" | "watching" | "invalidated" | "not-detected" | "warming";
 
 export interface SmartMoneyEvidence {
   id: "order-block" | "liquidity-sweep" | "displacement" | "ifvg" | "irl-fvg" | "mss" | "bos";
@@ -151,16 +151,27 @@ export function analyzeSmartMoney(candleInput: readonly Candle[]): SmartMoneySna
   }
   const latestHigh = [...swings.highs].reverse().find((s) => s.index < candles.length - 2);
   const latestLow = [...swings.lows].reverse().find((s) => s.index < candles.length - 2);
-  const bullishSweep = Boolean(latestLow && last.low < latestLow.price && last.close > latestLow.price);
-  const bearishSweep = Boolean(latestHigh && last.high > latestHigh.price && last.close < latestHigh.price);
-  const sweepDirection: SmartMoneyDirection = bullishSweep && !bearishSweep ? "bullish"
-    : bearishSweep && !bullishSweep ? "bearish" : NEUTRAL;
-  const sweep = sweepDirection !== NEUTRAL
+  let sweepEvent: { direction: "bullish" | "bearish"; index: number; level: number; wick: number } | null = null;
+  for (let i = candles.length - 1; i >= Math.max(LEFT_RIGHT + 2, candles.length - 8); i -= 1) {
+    const priorLow = [...swings.lows].reverse().find((s) => s.index < i - LEFT_RIGHT);
+    const priorHigh = [...swings.highs].reverse().find((s) => s.index < i - LEFT_RIGHT);
+    const candidate = candles[i];
+    if (priorLow && candidate.low < priorLow.price && candidate.close > priorLow.price) {
+      sweepEvent = { direction: "bullish", index: i, level: priorLow.price, wick: candidate.low };
+      break;
+    }
+    if (priorHigh && candidate.high > priorHigh.price && candidate.close < priorHigh.price) {
+      sweepEvent = { direction: "bearish", index: i, level: priorHigh.price, wick: candidate.high };
+      break;
+    }
+  }
+  const sweepDirection: SmartMoneyDirection = sweepEvent?.direction ?? NEUTRAL;
+  const sweep = sweepEvent
     ? makeEvidence("liquidity-sweep","Liquidity sweep","confirmed",sweepDirection,
-      `${sweepDirection === "bullish" ? "Sell-side" : "Buy-side"} liquidity was pierced by the wick and reclaimed on the completed close.`,
-      { zone: sweepDirection === "bullish" ? { low: last.low, high: latestLow!.price } : { low: latestHigh!.price, high: last.high }, candleTime: last.time })
+      `${sweepDirection === "bullish" ? "Sell-side" : "Buy-side"} liquidity was pierced and reclaimed by a completed candle within the last seven bars.`,
+      { zone: sweepDirection === "bullish" ? { low: sweepEvent.wick, high: sweepEvent.level } : { low: sweepEvent.level, high: sweepEvent.wick }, candleTime: candles[sweepEvent.index].time })
     : makeEvidence("liquidity-sweep","Liquidity sweep","not-detected",NEUTRAL,
-      "Latest completed candle did not sweep and reclaim the latest confirmed swing level.");
+      "No confirmed swing-level sweep and reclaim was found in the latest seven completed bars.");
   const range = last.high - last.low;
   const body = Math.abs(last.close - last.open);
   const displacementDirection: SmartMoneyDirection = range > 0 && body >= atrValue * 1.2 && body / range >= 0.65
@@ -183,18 +194,36 @@ export function analyzeSmartMoney(candleInput: readonly Candle[]): SmartMoneySna
       : `Completed close broke the prior confirmed swing ${bosDirection === "bullish" ? "high" : "low"}.`,
     { candleTime: last.time });
   let mssDirection: SmartMoneyDirection = NEUTRAL;
-  if (bullishSweep && latestHigh && last.close > latestHigh.price) mssDirection = "bullish";
-  if (bearishSweep && latestLow && last.close < latestLow.price) mssDirection = "bearish";
+  let mssTime: number | undefined;
+  if (sweepEvent) {
+    const opposingSwing = sweepEvent.direction === "bullish"
+      ? [...swings.highs].reverse().find((s) => s.index < sweepEvent!.index - LEFT_RIGHT)
+      : [...swings.lows].reverse().find((s) => s.index < sweepEvent!.index - LEFT_RIGHT);
+    if (opposingSwing) {
+      for (let i = sweepEvent.index + 1; i < candles.length; i += 1) {
+        const priorClose = candles[i - 1].close;
+        const close = candles[i].close;
+        const crossed = sweepEvent.direction === "bullish"
+          ? close > opposingSwing.price && priorClose <= opposingSwing.price
+          : close < opposingSwing.price && priorClose >= opposingSwing.price;
+        if (crossed) {
+          mssDirection = sweepEvent.direction;
+          mssTime = candles[i].time;
+          break;
+        }
+      }
+    }
+  }
   const mss = makeEvidence("mss","Market structure shift",mssDirection === NEUTRAL ? "not-detected" : "confirmed",mssDirection,
     mssDirection === NEUTRAL
-      ? "No same-sequence liquidity sweep followed by a close through the opposing confirmed swing was detected."
-      : `Liquidity sweep followed by a close through the opposing swing confirms a ${mssDirection} shift.`,
-    { candleTime: last.time });
+      ? "No recent liquidity sweep followed by a later close through the opposing pre-sweep confirmed swing was detected."
+      : `A completed liquidity sweep was followed by a later close through the opposing swing, confirming a ${mssDirection} shift.`,
+    mssTime === undefined ? {} : { candleTime: mssTime });
   const gaps = findGaps(candles.slice(-30));
   const latestGap = gaps[gaps.length - 1];
   const dealingHigh = latestHigh?.price ?? Math.max(...candles.slice(-20).map((c) => c.high));
   const dealingLow = latestLow?.price ?? Math.min(...candles.slice(-20).map((c) => c.low));
-  const irl = latestGap && latestGap.low >= dealingLow && latestGap.high <= dealingHigh ? latestGap : null;
+  const irl = gaps.slice().reverse().find((gap) => gap.low >= dealingLow && gap.high <= dealingHigh) ?? null;
   const irlFvg = makeEvidence("irl-fvg","IRL fair value gap",irl ? "confirmed" : "not-detected",irl?.direction ?? NEUTRAL,
     irl ? `${irl.direction} three-candle imbalance inside the latest confirmed swing dealing range (operational IRL definition).`
       : "No recent three-candle imbalance fully inside the latest confirmed swing dealing range.",
