@@ -52,7 +52,7 @@ type ClosedPaperTrade = Position & {
   exit: number;
   pnl: number;
   closedAt: number;
-  reason: "manual" | "stop" | "target";
+  reason: "manual" | "stop" | "target" | "day-reset";
 };
 function indiaDateKey(timestamp = Date.now()): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(timestamp);
@@ -214,6 +214,7 @@ function App() {
   const [positions, setPositions] = useState<Position[]>([]);
   const [realizedLoss, setRealizedLoss] = useState(0);
   const [tradeHistory, setTradeHistory] = useState<ClosedPaperTrade[]>([]);
+  const [paperTradeDate, setPaperTradeDate] = useState(indiaDateKey());
   const paperStateLoadedUidRef = useRef("");
   const paperSaveTimerRef = useRef<number | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -560,6 +561,7 @@ function App() {
         setPositions(state?.tradeDate === today ? state.positions : []);
         setRealizedLoss(state?.tradeDate === today ? state.realizedLoss : 0);
         setTradeHistory(state?.history ?? []);
+        setPaperTradeDate(today);
         paperStateLoadedUidRef.current = uid;
       })
       .catch((error: unknown) => {
@@ -575,7 +577,7 @@ function App() {
     paperSaveTimerRef.current = window.setTimeout(() => {
       void api("/api/paper-state", {
         method: "PUT",
-        body: JSON.stringify({ state: { tradeDate: indiaDateKey(), positions, realizedLoss, history: tradeHistory } }),
+        body: JSON.stringify({ state: { tradeDate: paperTradeDate, positions, realizedLoss, history: tradeHistory } }),
       }).catch((error: unknown) => {
         setPageError(error instanceof Error ? error.message : "Could not save paper trades.");
       });
@@ -583,7 +585,24 @@ function App() {
     return () => {
       if (paperSaveTimerRef.current !== null) window.clearTimeout(paperSaveTimerRef.current);
     };
-  }, [positions, realizedLoss, tradeHistory, status?.authenticated, status?.user?.uid]);
+  }, [positions, realizedLoss, tradeHistory, paperTradeDate, status?.authenticated, status?.user?.uid]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const today = indiaDateKey();
+      if (today === paperTradeDate) return;
+      const closedAt = Date.now();
+      setTradeHistory((current) => [
+        ...current,
+        ...positions.map((position) => ({ ...position, exit: position.entry, pnl: 0, closedAt, reason: "day-reset" as const })),
+      ].slice(-5000));
+      setPositions([]);
+      setRealizedLoss(0);
+      setPaperTradeDate(today);
+      setMessage("New trading day: active paper portfolio reset. Previous closed trades remain in history.");
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [paperTradeDate, positions]);
 
   useEffect(() => {
     if (!status?.authenticated) return;
@@ -1572,6 +1591,10 @@ function App() {
             <section className="panel positions-panel">
               <div className="panel-head"><div><h3>Open paper positions</h3><span className="panel-subtitle">Local browser session · simulated only · not sent to Upstox</span></div><span className="position-count">{positions.length} OPEN</span></div>
               {positions.length === 0 ? <div className="empty-positions">No open positions. A fresh quote, historical candles and passing risk limits are required.</div> : <div className="position-list">{positions.map((position) => <div className="position-row" key={position.instrumentKey}><b>{position.symbol}</b><span className="tag-neutral">LONG · {position.automatic ? "AUTO" : "MANUAL"}</span><span>{position.quantity} units</span><span>Entry ₹{fmtPrice(position.entry)}</span><span>Stop ₹{fmtPrice(position.stop)}</span><span>Target ₹{fmtPrice(position.target)}</span><span>{formatTime(position.openedAt)} IST</span><button onClick={() => closePosition(position)}>Close</button></div>)}</div>}
+            </section>
+            <section className="panel bottom-panel">
+              <div className="panel-head"><div><h3>Paper trade history</h3><span className="panel-subtitle">Saved reports · newest first · retained across daily resets</span></div><span className="tag-neutral">{tradeHistory.length} CLOSED</span></div>
+              {tradeHistory.length === 0 ? <div className="empty-positions">Closed paper trades will appear here for historical analysis.</div> : <div className="position-list">{[...tradeHistory].reverse().slice(0, 100).map((trade) => <div className="position-row" key={trade.instrumentKey + "-" + trade.closedAt}><b>{trade.symbol}</b><span className="tag-neutral">{trade.reason.toUpperCase()}</span><span>{trade.quantity} units</span><span>Entry ₹{fmtPrice(trade.entry)}</span><span>Exit ₹{fmtPrice(trade.exit)}</span><span className={trade.pnl >= 0 ? "positive" : "negative"}>P&amp;L ₹{fmtPrice(trade.pnl)}</span><span>{formatTime(trade.closedAt)} IST</span></div>)}</div>}
             </section>
           </div>
         )}
