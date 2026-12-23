@@ -2057,8 +2057,8 @@ function PinSetupPanel({ configured, isAdmin, onSaved }: { configured: boolean; 
   return <section className="panel security-panel">
     <div className="panel-head"><div><h3>{isAdmin ? "Admin access code" : "Sign-in PIN"}</h3><span className="panel-subtitle">A 6-digit {isAdmin ? "Admin access code" : "PIN"} is required after every Google or 4-digit token sign-in.</span></div><span className={configured ? "paper-pill" : "tag-neutral"}>{configured ? "SET" : "NOT SET"}</span></div>
     <form className="pin-form" onSubmit={(event) => void savePin(event)}>
-      <label>New PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
-      <label>Confirm PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
+      <label>{isAdmin ? "New Admin access code" : "New PIN"}<input type="password" inputMode="numeric" autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
+      <label>{isAdmin ? "Confirm Admin access code" : "Confirm PIN"}<input type="password" inputMode="numeric" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
       <button className="secondary-button" type="submit" disabled={busy}>{busy ? "Saving…" : configured ? isAdmin ? "Change Admin code" : "Change PIN" : isAdmin ? "Set Admin code" : "Set PIN"}</button>
     </form>
     {error && <div className="auth-error" role="alert">{error}</div>}
