@@ -39,6 +39,34 @@ export interface OptionAnalysis {
   blockedReasons: string[];
 }
 
+export interface OptionReadinessInput {
+  tradeGateAllowed: boolean;
+  analysisUpdatedAt: number | null;
+  underlyingQuoteReceivedAt: number | null;
+  chainUpdatedAt: number | null;
+  exchange: string;
+  loading: boolean;
+  hasError: boolean;
+  now?: number;
+}
+
+/** Fail-closed readiness gate for showing a derivatives research shortlist. */
+export function evaluateOptionReadiness(input: OptionReadinessInput): { allowed: boolean; reasons: string[] } {
+  const now = input.now ?? Date.now();
+  const reasons: string[] = [];
+  if (!Number.isFinite(now)) reasons.push("Current time is invalid.");
+  if (input.exchange === "MCX") reasons.push("MCX option Greeks are unavailable; delta and IV screening is disabled.");
+  if (!input.tradeGateAllowed) reasons.push("Full trade gate and 5m/15m/1h confirmation have not passed.");
+  const fresh = (timestamp: number | null, maxAgeMs: number) => timestamp !== null
+    && Number.isFinite(timestamp) && now - timestamp >= 0 && now - timestamp <= maxAgeMs;
+  if (!fresh(input.analysisUpdatedAt, 30_000)) reasons.push("Market-agent analysis is stale or unavailable.");
+  if (!fresh(input.underlyingQuoteReceivedAt, 60_000)) reasons.push("Underlying quote is stale or unavailable.");
+  if (!fresh(input.chainUpdatedAt, 20_000)) reasons.push("Option-chain snapshot is stale or unavailable.");
+  if (input.loading) reasons.push("Option-chain refresh is still in progress.");
+  if (input.hasError) reasons.push("Option-chain refresh failed.");
+  return { allowed: reasons.length === 0, reasons };
+}
+
 export const DEFAULT_OPTION_SCREEN: OptionScreenConfig = {
   minOpenInterest: 1_000,
   minVolume: 100,
@@ -105,7 +133,7 @@ function candidate(
   if (!Number.isFinite(strike.strike) || strike.strike <= 0) {
     return { value: null, reasons: [`${side} contract has an invalid strike.`] };
   }
-  const required = [leg.ltp, leg.volume, leg.oi, leg.bid, leg.ask, leg.delta, leg.iv];
+  const required = [leg.ltp, leg.volume, leg.oi, leg.bid, leg.ask, leg.bidQuantity, leg.askQuantity, leg.delta, leg.iv];
   if (required.some((value) => value === null || !Number.isFinite(value))) {
     return { value: null, reasons: [`${side} contract has incomplete quote or Greeks data.`] };
   }
@@ -116,7 +144,9 @@ function candidate(
   const oi = leg.oi!;
   const delta = leg.delta!;
   const iv = leg.iv!;
-  if (ltp <= 0 || bid <= 0 || ask < bid || ask <= 0 || volume < 0 || oi < 0 || iv < 0 || Math.abs(delta) > 1) {
+  const bidQuantity = leg.bidQuantity!;
+  const askQuantity = leg.askQuantity!;
+  if (ltp <= 0 || bid <= 0 || ask < bid || ask <= 0 || bidQuantity <= 0 || askQuantity <= 0 || volume < 0 || oi < 0 || iv < 0 || Math.abs(delta) > 1) {
     return { value: null, reasons: [`${side} contract has invalid market data.`] };
   }
   const spreadPercent = ((ask - bid) / ((ask + bid) / 2)) * 100;

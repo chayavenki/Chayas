@@ -32,9 +32,10 @@ import { LiveTickModels, type LiveTickModelSnapshot } from "./models/liveTickMod
 import {
   MarketAgentCoordinator,
   type AgentAnalysis,
+  type MarketBias,
 } from "./agents/marketAnalysisAgents";
 import { evaluateTradeGate } from "./agents/tradeDecision";
-import { analyzeOptionChain } from "./agents/derivativesIntelligence";
+import { analyzeOptionChain, evaluateOptionReadiness } from "./agents/derivativesIntelligence";
 import { evaluateMultiTimeframeConfirmation } from "./agents/multiTimeframeConfirmation";
 import { analyzeSmartMoney, type SmartMoneySnapshot } from "./agents/smartMoneyConcepts";
 import { BacktestingPanel } from "./BacktestingPanel";
@@ -233,12 +234,14 @@ function App() {
   const [chainExpiry, setChainExpiry] = useState("");
   const [chainExpiries, setChainExpiries] = useState<string[]>([]);
   const [chainRows, setChainRows] = useState<OptionStrike[]>([]);
+  const [chainUpdatedAt, setChainUpdatedAt] = useState<number | null>(null);
   const [chainLoading, setChainLoading] = useState(false);
   const [chainError, setChainError] = useState("");
   const [riskLimit, setRiskLimit] = useState("");
   const [dailyLimit, setDailyLimit] = useState("");
   const [automation, setAutomation] = useState(false);
   const [positions, setPositions] = useState<Position[]>([]);
+  const [positionQuotes, setPositionQuotes] = useState<Record<string, Quote>>({});
   const [realizedLoss, setRealizedLoss] = useState(0);
   const [tradeHistory, setTradeHistory] = useState<ClosedPaperTrade[]>([]);
   const [paperTradeDate, setPaperTradeDate] = useState(indiaDateKey());
@@ -256,6 +259,7 @@ function App() {
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<number | null>(null);
   const quoteRef = useRef<Quote | null>(null);
+  const positionQuotesRef = useRef<Record<string, Quote>>({});
   const indexQuoteRef = useRef<Record<string, Quote>>({});
   const candlesRef = useRef<Candle[]>(candles);
   const modelSetRef = useRef(new Map<string, LiveTickModels>());
@@ -279,6 +283,7 @@ function App() {
   const previousAutoTickRef = useRef<{ instrumentKey: string; price: number } | null>(null);
   indexQuoteRef.current = indexQuotes;
   quoteRef.current = quote;
+  positionQuotesRef.current = positionQuotes;
   candlesRef.current = candles;
   const currentGroup: MarketGroup = page === "stocks" ? "stocks" : page === "commodity" ? "commodity" : "equity";
   const activeInstrument = useMemo(
@@ -478,6 +483,7 @@ function App() {
     setIndexQuotes({});
     setCandles([]);
     setPositions([]);
+    setPositionQuotes({});
     setRealizedLoss(0);
     setTradeHistory([]);
     setPaperTradeDate(indiaDateKey());
@@ -660,7 +666,9 @@ function App() {
       .then(({ state }) => {
         if (cancelled) return;
         const today = indiaDateKey();
-        setPositions(state?.tradeDate === today ? state.positions : []);
+        const restoredPositions = state?.tradeDate === today ? state.positions : [];
+        setPositions(restoredPositions);
+        setPositionQuotes({});
         setRealizedLoss(state?.tradeDate === today ? state.realizedLoss : 0);
         setTradeHistory(state?.history ?? []);
         setPaperTradeDate(today);
@@ -717,15 +725,9 @@ function App() {
     const timer = window.setInterval(() => {
       const today = indiaDateKey();
       if (today === paperTradeDate) return;
-      const closedAt = Date.now();
-      setTradeHistory((current) => [
-        ...current,
-        ...positions.map((position) => ({ ...position, exit: position.entry, pnl: 0, closedAt, reason: "day-reset" as const })),
-      ].slice(-5000));
-      setPositions([]);
       setRealizedLoss(0);
       setPaperTradeDate(today);
-      setMessage("New trading day: active paper portfolio reset. Previous closed trades remain in history.");
+      setMessage("New trading day: daily loss counter reset. Open paper positions are carried forward and remain subject to fresh-quote stop monitoring.");
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [paperTradeDate, positions]);
@@ -970,7 +972,7 @@ function App() {
       socketRef.current = socket;
       socket.onopen = async () => {
         retryDelay = 1000;
-        const keys = [...new Set([...groupInstruments.equity.map((item) => item.instrumentKey), activeInstrument.instrumentKey])];
+        const keys = [...new Set([...groupInstruments.equity.map((item) => item.instrumentKey), activeInstrument.instrumentKey, ...positions.map((position) => position.instrumentKey)])];
         try {
           await Promise.all(keys.map((key) => loadTickModel(key)));
           if (disposed || socket.readyState !== WebSocket.OPEN) return;
@@ -1012,7 +1014,7 @@ function App() {
             if (instrumentKey === activeInstrument.instrumentKey) setModelSnapshot(model);
             const previous = instrumentKey === activeInstrument.instrumentKey
               ? quoteRef.current
-              : indexQuoteRef.current[instrumentKey];
+              : positionQuotesRef.current[instrumentKey] ?? indexQuoteRef.current[instrumentKey];
             const previousClose = feedNumber(ltpc?.cp) ?? previous?.previousClose ?? null;
             const dayOhlc = full?.marketOHLC?.ohlc?.find((item) => item.interval?.toLowerCase() === "1d");
             const nextQuote: Quote = {
@@ -1063,6 +1065,9 @@ function App() {
             if (groupInstruments.equity.some((item) => item.instrumentKey === instrumentKey)) {
               setIndexQuotes((current) => ({ ...current, [instrumentKey]: nextQuote }));
             }
+            if (positions.some((position) => position.instrumentKey === instrumentKey)) {
+              setPositionQuotes((current) => ({ ...current, [instrumentKey]: nextQuote }));
+            }
           }
         } catch {
           setFeedStatus("error");
@@ -1086,18 +1091,20 @@ function App() {
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [activeInstrument, groupInstruments.equity, loadTickModel, scheduleModelSave, status?.upstoxConnected]);
+  }, [activeInstrument, groupInstruments.equity, loadTickModel, positions, scheduleModelSave, status?.upstoxConnected]);
 
   useEffect(() => {
     if (!showChain || !activeInstrument || !status?.upstoxConnected) return;
     const controller = new AbortController();
     setChainLoading(true);
+    setChainUpdatedAt(null);
     setChainError("");
     const params = new URLSearchParams({ instrumentKey: activeInstrument.instrumentKey });
     if (chainExpiry) params.set("expiry", chainExpiry);
     const loadChain = () => api<{ strikes: OptionStrike[]; expiry: string; expiries: string[] }>(`/api/option-chain?${params}`, { signal: controller.signal })
       .then(({ strikes, expiry, expiries }) => {
         setChainRows(strikes);
+        setChainUpdatedAt(Date.now());
         setChainExpiries(expiries);
         if (expiry !== chainExpiry) setChainExpiry(expiry);
         setChainError("");
@@ -1105,6 +1112,7 @@ function App() {
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
           setChainRows([]);
+          setChainUpdatedAt(null);
           setChainError(error instanceof Error ? error.message : "Could not load the option chain.");
         }
       })
@@ -1122,6 +1130,8 @@ function App() {
   useEffect(() => {
     setChainExpiry("");
     setChainExpiries([]);
+    setChainRows([]);
+    setChainUpdatedAt(null);
   }, [activeInstrument?.instrumentKey]);
 
   useEffect(() => {
@@ -1150,25 +1160,32 @@ function App() {
   }, [activeInstrument, automation, dailyGatePass, feedStatus, plannedRisk, quantity, quote, quoteFresh, resistance, riskConfigured, riskPlan, tradeGate.allowed, tradeGate.bias]);
 
   useEffect(() => {
-    if (!quote || !activeInstrument) return;
-    const exits = positions.filter((position) => position.instrumentKey === activeInstrument.instrumentKey
-      && (quote.lastPrice <= position.stop || quote.lastPrice >= position.target));
+    const now = Date.now();
+    const exits = positions.flatMap((position) => {
+      const positionQuote = [quote?.instrumentKey === position.instrumentKey ? quote : null, positionQuotes[position.instrumentKey]]
+        .filter((item): item is Quote => Boolean(item && now - item.receivedAt >= 0 && now - item.receivedAt < 60_000))
+        .sort((left, right) => right.receivedAt - left.receivedAt)[0];
+      if (!positionQuote) return [];
+      if (positionQuote.lastPrice > position.stop && positionQuote.lastPrice < position.target) return [];
+      return [{ position, exit: positionQuote.lastPrice, reason: positionQuote.lastPrice <= position.stop ? "stop" as const : "target" as const }];
+    });
     if (exits.length === 0) return;
-    const exitKeys = new Set(exits.map((position) => position.instrumentKey));
+    const exitKeys = new Set(exits.map(({ position }) => position.instrumentKey));
     setPositions((current) => current.filter((position) => !exitKeys.has(position.instrumentKey)));
-    setTradeHistory((current) => [...current, ...exits.map((position) => ({
+    setTradeHistory((current) => [...current, ...exits.map(({ position, exit, reason }) => ({
       ...position,
-      exit: quote.lastPrice,
-      pnl: (quote.lastPrice - position.entry) * position.quantity,
-      closedAt: Date.now(),
-      reason: quote.lastPrice <= position.stop ? "stop" as const : "target" as const,
+      exit,
+      pnl: (exit - position.entry) * position.quantity,
+      closedAt: now,
+      reason,
     }))].slice(-5000));
-    setRealizedLoss((current) => current + exits.reduce((total, position) => {
-      const pnl = (quote.lastPrice - position.entry) * position.quantity;
+    setRealizedLoss((current) => current + exits.reduce((total, { position, exit }) => {
+      const pnl = (exit - position.entry) * position.quantity;
       return total + Math.max(0, -pnl);
     }, 0));
-    setMessage("Paper position exited at its configured stop or target using the latest Upstox quote.");
-  }, [activeInstrument, positions, quote]);
+    setPositionQuotes((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !exitKeys.has(key))));
+    setMessage("Paper position exited using its latest fresh Upstox quote. Real fills may differ.");
+  }, [positions, positionQuotes, quote]);
 
   useEffect(() => {
     if (!message) return;
@@ -1550,12 +1567,21 @@ function App() {
   }
 
   function closePosition(position: Position) {
-    const closingPrice = quote?.instrumentKey === position.instrumentKey ? quote.lastPrice : position.entry;
+    const now = Date.now();
+    const closeQuote = [quote?.instrumentKey === position.instrumentKey ? quote : null, positionQuotes[position.instrumentKey]]
+      .filter((item): item is Quote => Boolean(item && now - item.receivedAt >= 0 && now - item.receivedAt < 60_000))
+      .sort((left, right) => right.receivedAt - left.receivedAt)[0];
+    if (!closeQuote) {
+      setMessage("Manual close blocked: waiting for a fresh quote for this exact position. The position remains open.");
+      return;
+    }
+    const closingPrice = closeQuote.lastPrice;
     const pnl = (closingPrice - position.entry) * position.quantity;
     setRealizedLoss((current) => current + Math.max(0, -pnl));
     setTradeHistory((current) => [...current, { ...position, exit: closingPrice, pnl, closedAt: Date.now(), reason: "manual" as const }].slice(-5000));
     setPositions((current) => current.filter((item) => item.instrumentKey !== position.instrumentKey));
-    setMessage(`Paper ${position.symbol} position closed at ${fmtPrice(closingPrice)}.`);
+    setPositionQuotes((current) => { const next = { ...current }; delete next[position.instrumentKey]; return next; });
+    setMessage(`Paper ${position.symbol} position closed at ${fmtPrice(closingPrice)} using a fresh quote.`);
   }
 
   if (statusLoading && status === null) {
@@ -1861,7 +1887,7 @@ function App() {
         )}
         <footer className="footer"><span>Chayas · Upstox market data</span><span>Paper simulation only · Not investment advice</span></footer>
       </main>
-      {showChain && activeInstrument && <OptionChainModal instrument={activeInstrument} analysis={agentAnalysis} price={price} rows={chainRows} expiries={chainExpiries} loading={chainLoading} error={chainError} expiry={chainExpiry} onExpiryChange={setChainExpiry} onClose={() => setShowChain(false)} />}
+      {showChain && activeInstrument && <OptionChainModal instrument={activeInstrument} analysis={agentAnalysis} tradeGateAllowed={tradeGate.allowed && multiTimeframe.allowed} tradeGateBias={tradeGate.bias} underlyingQuoteReceivedAt={quote?.receivedAt ?? null} chainUpdatedAt={chainUpdatedAt} price={price} rows={chainRows} expiries={chainExpiries} loading={chainLoading} error={chainError} expiry={chainExpiry} onExpiryChange={setChainExpiry} onClose={() => setShowChain(false)} />}
       {showConnect && <ConnectModal status={status} onClose={() => setShowConnect(false)} onConnect={() => { window.location.href = "/api/auth/upstox"; }} />}
       {message && <div className="toast" role="status">{message}</div>}
     </div>
@@ -2136,6 +2162,10 @@ function HomePage({
 function OptionChainModal({
   instrument,
   analysis,
+  tradeGateAllowed,
+  tradeGateBias,
+  underlyingQuoteReceivedAt,
+  chainUpdatedAt,
   price,
   rows,
   expiries,
@@ -2147,6 +2177,10 @@ function OptionChainModal({
 }: {
   instrument: Instrument;
   analysis: AgentAnalysis | null;
+  tradeGateAllowed: boolean;
+  tradeGateBias: MarketBias;
+  underlyingQuoteReceivedAt: number | null;
+  chainUpdatedAt: number | null;
   price: number | null;
   rows: OptionStrike[];
   expiries: string[];
@@ -2157,8 +2191,17 @@ function OptionChainModal({
   onClose: () => void;
 }) {
   const visibleRows = price === null ? rows : rows.filter((row) => Math.abs(row.strike - price) <= 500);
-  const analysisFresh = Boolean(analysis && Date.now() - analysis.updatedAt >= 0 && Date.now() - analysis.updatedAt <= 30_000 && analysis.consensus.status === "ready");
-  const optionAnalysis = analyzeOptionChain(visibleRows, analysisFresh ? analysis!.consensus.bias : "neutral");
+  const optionReadiness = evaluateOptionReadiness({
+    tradeGateAllowed: tradeGateAllowed && Boolean(analysis?.consensus.status === "ready"),
+    analysisUpdatedAt: analysis?.updatedAt ?? null,
+    underlyingQuoteReceivedAt,
+    chainUpdatedAt,
+    exchange: instrument.exchange,
+    loading,
+    hasError: Boolean(error),
+  });
+  const optionGateAllowed = optionReadiness.allowed;
+  const optionAnalysis = analyzeOptionChain(visibleRows, optionGateAllowed ? tradeGateBias : "neutral");
   const value = (number: number | null, compact = false) => number === null ? "—" : compact ? fmtCompact(number) : fmtPrice(number);
   const atTheMoneyStrike = visibleRows.length > 0 && price !== null
     ? visibleRows.reduce((nearest, item) => Math.abs(item.strike - price) < Math.abs(nearest.strike - price) ? item : nearest).strike
@@ -2182,10 +2225,10 @@ function OptionChainModal({
       <Stat label="HIGHEST PUT OI" value={strongestPutOi ? fmtPrice(strongestPutOi.strike) : "—"} />
     </div>}
     <section className="option-intelligence" aria-label="CE and PE research shortlist">
-      <div className="option-intelligence-head"><div><b>AI derivatives research</b><small>Uses current option-chain quotes and the latest market-agent consensus.</small></div><span className={optionAnalysis.status === "ready" ? "option-ready" : "option-blocked"}>{optionAnalysis.status === "ready" ? "FILTERS PASSED" : "NO SETUP"}</span></div>
-      {!analysisFresh && <p className="option-block-note">Waiting for fresh, ready market-agent consensus. No CE/PE shortlist is shown.</p>}
-      {analysisFresh && optionAnalysis.status === "blocked" && <p className="option-block-note">{optionAnalysis.blockedReasons.join(" ")}</p>}
-      {analysisFresh && optionAnalysis.status === "ready" && (optionAnalysis.call || optionAnalysis.put) && <div className="option-candidate-grid">
+      <div className="option-intelligence-head"><div><b>AI derivatives research</b><small>Uses current option-chain quotes and the latest market-agent consensus.</small></div><span className={optionAnalysis.status === "ready" ? "option-ready" : "option-blocked"}>{optionAnalysis.status === "ready" ? "RESEARCH FILTERS PASSED" : "NO SETUP"}</span></div>
+      {!optionGateAllowed && <p className="option-block-note">{optionReadiness.reasons.join(" ")}</p>}
+      {optionGateAllowed && optionAnalysis.status === "blocked" && <p className="option-block-note">{optionAnalysis.blockedReasons.join(" ")}</p>}
+      {optionGateAllowed && optionAnalysis.status === "ready" && (optionAnalysis.call || optionAnalysis.put) && <div className="option-candidate-grid">
         {[optionAnalysis.call, optionAnalysis.put].filter((item) => item !== null).map((item) => <div className="option-candidate" key={item!.instrumentKey}>
           <b>{item!.side} · {fmtPrice(item!.strike)} · {item!.expiry}</b>
           <span>Ask ₹{fmtPrice(item!.ask)} · Δ {item!.delta.toFixed(2)} · IV {item!.iv.toFixed(1)}%</span>
