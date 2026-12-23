@@ -189,7 +189,9 @@ function App() {
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [loginError, setLoginError] = useState("");
-  const [authMode, setAuthMode] = useState<"signin" | "signup" | "admin">("signin");\n  const [adminEmail, setAdminEmail] = useState("venki.chaya@gmail.com");\n  const [adminCode, setAdminCode] = useState("");
+  const [authMode, setAuthMode] = useState<"signin" | "signup" | "admin">("signin");
+  const [adminEmail, setAdminEmail] = useState("venki.chaya@gmail.com");
+  const [adminCode, setAdminCode] = useState("");
   const [authStage, setAuthStage] = useState<"token" | "request-token" | "pin">("token");
   const [authBusy, setAuthBusy] = useState(false);
   const [authNotice, setAuthNotice] = useState("");
