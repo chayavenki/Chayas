@@ -422,7 +422,7 @@ function App() {
       const uid = status?.user?.uid;
       if (uid) {
         try {
-          const cacheKey = `chayas.market-overview:${uid}`;
+          const cacheKey = `chayas.market-overview:v2:${uid}`;
           const previous = JSON.parse(localStorage.getItem(cacheKey) ?? "{}");
           localStorage.setItem(cacheKey, JSON.stringify({
             ...previous,
@@ -733,7 +733,7 @@ function App() {
   useEffect(() => {
     if (!status?.authenticated || !status.user?.uid) return;
     const uid = status.user.uid;
-    const cacheKey = `chayas.market-overview:${uid}`;
+    const cacheKey = `chayas.market-overview:v2:${uid}`;
     let cancelled = false;
     let hasCachedOverview = false;
     try {
@@ -1742,7 +1742,7 @@ function App() {
                   <span>Vol {item.volume === null ? "—" : fmtCompact(item.volume)}</span>
                   <span>PCR {item.pcr === null ? "—" : item.pcr.toFixed(2)}</span>
                   <span>Call OI {item.callOi === null ? "—" : fmtCompact(item.callOi)}</span><span>Total OI {fmtCompact(item.totalOi)}</span>
-                  <span>Put OI {item.putOi === null ? "—" : fmtCompact(item.putOi)}</span><span>Rank score {item.combinedScore.toFixed(1)} · OI {item.oiStrengthScore} / Move {item.dailyMoveScore ?? "n/a"}</span>
+                  <span>Put OI {item.putOi === null ? "—" : fmtCompact(item.putOi)}</span><span>Rank score {Number(item.combinedScore ?? 0).toFixed(1)} · OI {item.oiStrengthScore ?? 0} / Move {item.dailyMoveScore ?? "n/a"}</span>
                   <span>Max CE/PE {item.maxCallOiStrike ?? "—"} / {item.maxPutOiStrike ?? "—"}</span>
                 </button>)}</div>
               </>}
