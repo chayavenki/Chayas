@@ -72,6 +72,13 @@ test("crossed, zero, or otherwise invalid bid/ask data is rejected", () => {
   assert.equal(analyzeOptionChain([zeroBid], "bullish", now).status, "blocked");
 });
 
+test("contracts with an empty top-of-book size are rejected", () => {
+  const noBidSize = strike({ call: leg("CE", { bidQuantity: 0 }) });
+  const noAskSize = strike({ call: leg("CE", { askQuantity: null }) });
+  assert.equal(analyzeOptionChain([noBidSize], "bullish", now).status, "blocked");
+  assert.equal(analyzeOptionChain([noAskSize], "bullish", now).status, "blocked");
+});
+
 test("expired contracts are rejected", () => {
   const expired = strike({ expiry: "2025-12-31" });
   const result = analyzeOptionChain([expired], "bullish", now);
