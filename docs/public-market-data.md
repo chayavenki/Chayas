@@ -56,3 +56,19 @@ Do not combine candles from different providers into one series unless the UI ex
 - Respect provider quotas, caching rules, and redistribution/display terms.
 - Fail closed on stale, malformed, mismatched or unlicensed data. The UI should say `Unavailable` rather than show a fabricated quote.
 - Public-data research and paper trading remain separate from live execution. No live broker orders are introduced.
+
+## First adapter implemented: Alpha Vantage daily history
+
+The server now exposes an authenticated endpoint:
+
+`GET /api/public/daily-candles?symbol=RELIANCE.BSE`
+
+Configuration:
+1. Obtain an Alpha Vantage API key from https://www.alphavantage.co/support/.
+2. Set `ALPHA_VANTAGE_API_KEY` in the server environment or Secret Manager. Do not use a `VITE_` prefix and do not expose it to the browser.
+3. Restart the server.
+4. Call the endpoint from an authenticated Chayas session.
+
+The first adapter deliberately accepts only explicitly suffixed `.BSE` symbols. It returns normalized daily OHLCV candles with `source`, `sourceSymbol`, `interval`, `latency`, `receivedAt`, and cache metadata. Responses are sorted oldest-first and invalid OHLC rows are discarded. Results are cached for six hours and the server enforces a conservative 20 upstream requests per UTC day per running instance (below Alpha Vantage's commonly documented 25/day free allowance). The provider may impose additional limits.
+
+This is an API adapter, not yet a dashboard source selector or automatic fallback. It must not feed the five-second tick models, intraday trade gate, options selector, or any live execution. Alpha Vantage's documented BSE sample is daily history; symbol availability must be checked per instrument. A successful response does not prove the provider's exchange redistribution rights for every multi-user deployment. Confirm current terms before public redistribution.
