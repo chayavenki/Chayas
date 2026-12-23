@@ -2047,6 +2047,7 @@ function HomePage({
   onRefreshStatus: () => void;
 }) {
   const profile = status.profile;
+  void onRefreshStatus;
   return <div className="content home-content">
     <div className="page-heading"><div><div className="eyebrow">YOUR TRADING WORKSPACE</div><h1>{profile?.user_name ? `Welcome, ${profile.user_name}` : status.user?.displayName ? `Welcome, ${status.user.displayName}` : "Account overview"}</h1><p>{status.user?.email ?? "Your sign-in is managed securely by Firebase."} Account information is read from Upstox after broker authorization.</p></div><button className="primary-button" onClick={onConnect}>{status.upstoxConnected ? "View connection" : "Connect Upstox"} <span>→</span></button></div>
     <section className="home-cards">
