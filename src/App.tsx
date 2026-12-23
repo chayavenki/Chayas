@@ -231,7 +231,14 @@ function App() {
   const [showBacktest, setShowBacktest] = useState(false);
   const [showOptionBacktest, setShowOptionBacktest] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
-  const [sunlightMode, setSunlightMode] = useState(false);
+  const [sunlightMode, setSunlightMode] = useState(() => {
+    try { return window.localStorage.getItem("chayas.theme") === "light"; }
+    catch { return false; }
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem("chayas.theme", sunlightMode ? "light" : "dark"); }
+    catch { /* Theme still works for this session when storage is unavailable. */ }
+  }, [sunlightMode]);
   const [chainExpiry, setChainExpiry] = useState("");
   const [chainExpiries, setChainExpiries] = useState<string[]>([]);
   const [chainRows, setChainRows] = useState<OptionStrike[]>([]);
@@ -1687,7 +1694,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{currentPageTitle}</strong></div>
           <div className="top-actions">
-            <button className="sunlight-toggle" type="button" aria-pressed={sunlightMode} onClick={() => setSunlightMode((current) => !current)}>{sunlightMode ? "Standard view" : "Sunlight view"}</button>
+            <button className="sunlight-toggle" type="button" aria-label={`Switch to ${sunlightMode ? "dark" : "light"} theme`} aria-pressed={sunlightMode} onClick={() => setSunlightMode((current) => !current)}>{sunlightMode ? "Dark theme" : "Light theme"}</button>
             <span className={`feed-pill ${feedStatus === "connected" ? "feed-live" : ""}`}><i /> {liveBadge}</span>
             <span className="market-time">{new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date())} IST</span>
             <button className="connect-button" onClick={() => setShowConnect(true)}>{status.upstoxConnected ? "Account details" : "Connect Upstox"} <span>↗</span></button>
