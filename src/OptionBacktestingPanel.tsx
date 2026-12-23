@@ -27,6 +27,10 @@ export function OptionBacktestingPanel({ instrumentKey, symbol, connected, defau
   const result = useMemo(() => runEmaBacktest(candles, config), [candles, config]);
 
   useEffect(() => {
+    if (selected) setConfig((current) => ({ ...current, quantityStep: Math.max(1, Math.floor(selected.lotSize || 1)) }));
+  }, [selected?.instrumentKey, selected?.lotSize]);
+
+  useEffect(() => {
     if (!connected || !instrumentKey) {
       setExpiries([]); setExpiry(""); setContracts([]); setContractKey(""); setCandles([]);
       setError("Connect Upstox and select an index or stock with listed options.");
@@ -104,7 +108,7 @@ export function OptionBacktestingPanel({ instrumentKey, symbol, connected, defau
       <label>Fee per side (bps)<input type="number" min="0" step="0.5" value={config.feeBpsPerSide} onChange={(event) => update("feeBpsPerSide", Number(event.target.value))}/></label>
       <label>Slippage per side (bps)<input type="number" min="0" step="0.5" value={config.slippageBpsPerSide} onChange={(event) => update("slippageBpsPerSide", Number(event.target.value))}/></label>
     </div>
-    <div className="backtest-status">{loading ? "Loading historical option premium candles…" : selected ? `${selected.symbol} · lot size ${selected.lotSize} · ${candles.length} candles` : "Select an available option contract."}</div>
+    <div className="backtest-status">{loading ? "Loading historical option premium candles…" : selected ? `${selected.symbol} · exchange lot ${selected.lotSize} · ${candles.length} candles` : "Select an available option contract."}</div>
     {error && <div className="auth-error" role="alert">{error}</div>}
     {result.status === "ready" && <div className="backtest-metrics">
       <div className="metric"><span>NET P&amp;L · CAPITAL-SIZED</span><b className={result.netPnl >= 0 ? "positive" : "negative"}>{inr(result.netPnl)}</b></div>
