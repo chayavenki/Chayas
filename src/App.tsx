@@ -32,6 +32,7 @@ import { LiveTickModels, type LiveTickModelSnapshot } from "./models/liveTickMod
 import {
   MarketAgentCoordinator,
   type AgentAnalysis,
+  type MarketBias,
 } from "./agents/marketAnalysisAgents";
 import { evaluateTradeGate } from "./agents/tradeDecision";
 import { analyzeOptionChain } from "./agents/derivativesIntelligence";
