@@ -39,6 +39,20 @@ let instrumentsCacheTime = 0;
 const profileCache = new Map();
 const marketClients = new Set();
 const loginAttempts = new Map();
+const registrationAttempts = new Map();
+
+function checkRegistrationThrottle(request, response) {
+  const ip = clientIp(request), now = Date.now(), previous = registrationAttempts.get(ip);
+  const current = previous && now - previous.windowStarted < 60 * 60 * 1000
+    ? previous : { windowStarted: now, count: 0 };
+  if (current.count >= 5) {
+    sendJson(response, 429, { error: "Too many registration attempts. Try again in one hour." });
+    return false;
+  }
+  current.count += 1;
+  registrationAttempts.set(ip, current);
+  return true;
+}
 
 const indexAliases = [
   { symbol: "NIFTY", name: "Nifty 50" },
@@ -837,6 +851,7 @@ async function serveApi(request, response, url) {
   }
 
   if (url.pathname === "/api/access/register" && request.method === "POST") {
+    if (!checkRegistrationThrottle(request, response)) return;
     const notReady=appNotReadyReason(); if(notReady) return sendJson(response,503,{error:notReady});
     const body=await readJsonBody(request), name=typeof body.name==="string"?body.name.trim().slice(0,80):"", email=typeof body.email==="string"?body.email.trim().toLowerCase():"", phone=normalizePhoneNumber(body.phoneNumber);
     if(!name||!email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254||!phone) return sendJson(response,400,{error:"Enter your name, a valid email address and a valid mobile number."});
