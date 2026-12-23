@@ -523,15 +523,30 @@ async function getInstrumentCatalog(group, query = "") {
   }
   if (group === "commodity") {
     const now = Date.now();
-    return commodityAliases.map((alias) => {
-      const item = rows
-        .filter((row) => row.segment === "MCX_FO"
-          && row.instrument_type === "FUT"
-          && row.trading_symbol?.toUpperCase().startsWith(alias.contractPrefix)
-          && Number(row.expiry) > now)
-        .sort((left, right) => Number(left.expiry) - Number(right.expiry))[0];
-      return item ? { ...normalizeInstrument(item, "commodity"), name: alias.name, symbol: alias.symbol } : null;
-    }).filter(Boolean);
+    const frontMonthByUnderlying = new Map();
+    for (const row of rows) {
+      if (row.segment !== "MCX_FO" || row.instrument_type !== "FUT"
+        || !row.instrument_key || !(Number(row.expiry) > now)) continue;
+      const root = String(row.underlying_symbol || row.name || row.trading_symbol?.split(/\s+FUT\b/i)[0] || "").trim();
+      if (!root) continue;
+      const key = root.toUpperCase();
+      const previous = frontMonthByUnderlying.get(key);
+      if (!previous || Number(row.expiry) < Number(previous.expiry)) {
+        frontMonthByUnderlying.set(key, row);
+      }
+    }
+    return [...frontMonthByUnderlying.values()]
+      .sort((left, right) => String(left.name || left.trading_symbol).localeCompare(String(right.name || right.trading_symbol)))
+      .map((row) => {
+        const root = String(row.underlying_symbol || row.name || row.trading_symbol?.split(/\s+FUT\b/i)[0] || "").trim();
+        const alias = commodityAliases.find((item) => root.toUpperCase().startsWith(item.symbol)
+          || row.trading_symbol?.toUpperCase().startsWith(item.contractPrefix));
+        return {
+          ...normalizeInstrument(row, "commodity"),
+          name: alias?.name ?? row.name ?? root,
+          symbol: alias?.symbol ?? root,
+        };
+      });
   }
   if (group === "stocks") {
     if (normalizedQuery.length < 2) return [];
