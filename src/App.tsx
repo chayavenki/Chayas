@@ -389,6 +389,9 @@ function App() {
     setCandles([]);
     setPositions([]);
     setRealizedLoss(0);
+    setTradeHistory([]);
+    setPaperTradeDate(indiaDateKey());
+    paperStateLoadedUidRef.current = "";
     setAutomation(false);
     setModelSnapshot(null);
     setAgentAnalysis(null);
