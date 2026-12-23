@@ -1565,20 +1565,70 @@ async function serveApi(request, response, url) {
     if (!token) return sendJson(response, 401, { error: "Connect Upstox before requesting an option chain." });
     const instrumentKey = url.searchParams.get("instrumentKey") ?? "";
     const authorized = await getAuthorizedKeys([instrumentKey]);
-    if (authorized.length !== 1) return sendJson(response, 400, { error: "Instrument key is not in the current Upstox instrument master." });
+    if (authorized.length !== 1) return sendJson(response, 400, { error: "Underlying instrument key is not in the current Upstox instrument master." });
     const master = await fetchInstrumentMaster();
-    const expiries = [...new Set(master
-      .filter((item) => item.underlying_key === instrumentKey
-        && ["NSE_FO", "BSE_FO", "MCX_FO"].includes(item.segment)
-        && Number(item.expiry) > Date.now())
-      .map((item) => new Date(Number(item.expiry)).toISOString().slice(0, 10)))]
-      .sort();
+    const mcxUnderlying = master.some((item) => item.instrument_key === instrumentKey
+      && item.segment === "MCX_FO" && item.instrument_type === "FUT");
+    const optionSegments = mcxUnderlying ? ["MCX_FO"] : ["NSE_FO", "BSE_FO"];
+    const optionRows = master.filter((item) => item.underlying_key === instrumentKey
+      && optionSegments.includes(item.segment)
+      && ["CE", "PE"].includes(item.instrument_type)
+      && Number(item.expiry) > Date.now()
+      && item.instrument_key
+      && Number.isFinite(Number(item.strike_price))
+      && Number(item.strike_price) > 0);
+    const expiries = [...new Set(optionRows.map((item) => new Date(Number(item.expiry)).toISOString().slice(0, 10)))].sort();
     if (expiries.length === 0) {
-      return sendJson(response, 404, { error: "No active option expiries for this underlying were found in the Upstox instrument master." });
+      return sendJson(response, 404, { error: mcxUnderlying
+        ? "No MCX option contracts for this commodity were found in the current Upstox instrument master."
+        : "No active option expiries for this underlying were found in the Upstox instrument master." });
     }
     const requestedExpiry = url.searchParams.get("expiry");
     const expiry = requestedExpiry ?? expiries[0];
     if (!expiries.includes(expiry)) return sendJson(response, 400, { error: "Expiry date is not available for this underlying in the current Upstox instrument master." });
+
+    if (mcxUnderlying) {
+      const contracts = optionRows.filter((item) => new Date(Number(item.expiry)).toISOString().slice(0, 10) === expiry);
+      const strikes = new Map();
+      for (let offset = 0; offset < contracts.length; offset += 100) {
+        const batch = contracts.slice(offset, offset + 100);
+        const query = new URLSearchParams({ instrument_key: batch.map((item) => item.instrument_key).join(",") });
+        const result = await upstoxJson(`/v3/market-quote/quotes?${query}`, token);
+        const byKey = new Map(batch.map((item) => [item.instrument_key, item]));
+        for (const [key, data] of Object.entries(result.data ?? {})) {
+          const instrumentKeyForQuote = data.instrument_token ?? key.replace(":", "|");
+          const contract = byKey.get(instrumentKeyForQuote);
+          if (!contract) continue;
+          const quote = parseQuote(instrumentKeyForQuote, data);
+          if (!quote) continue;
+          const strike = Number(contract.strike_price);
+          const row = strikes.get(strike) ?? { strike, expiry, call: null, put: null };
+          const depth = data.depth ?? {};
+          const buy = Array.isArray(depth.buy) ? depth.buy[0] : null;
+          const sell = Array.isArray(depth.sell) ? depth.sell[0] : null;
+          const leg = {
+            instrumentKey: instrumentKeyForQuote,
+            ltp: quote.lastPrice,
+            volume: quote.volume,
+            oi: quote.openInterest,
+            bid: finiteOrNull(buy?.price),
+            bidQuantity: finiteOrNull(buy?.quantity),
+            ask: finiteOrNull(sell?.price),
+            askQuantity: finiteOrNull(sell?.quantity),
+            delta: null, gamma: null, theta: null, vega: null, iv: null,
+          };
+          if (contract.instrument_type === "CE") row.call = leg;
+          else row.put = leg;
+          strikes.set(strike, row);
+        }
+      }
+      return sendJson(response, 200, {
+        strikes: [...strikes.values()].sort((left, right) => left.strike - right.strike),
+        expiry, expiries,
+        source: "Upstox MCX option contracts + individual market quotes (Greeks not supplied by this route)",
+      });
+    }
+
     const query = new URLSearchParams({ instrument_key: instrumentKey, expiry_date: expiry });
     const result = await upstoxJson(`/v2/option/chain?${query}`, token);
     const strikes = (result.data ?? []).map((row) => ({
@@ -1589,7 +1639,7 @@ async function serveApi(request, response, url) {
       call: parseOptionLeg(row.call_options),
       put: parseOptionLeg(row.put_options),
     }));
-    return sendJson(response, 200, { strikes, expiry, expiries, source: "Upstox option chain API" });
+    return sendJson(response, 200, { strikes, expiry, expiries, source: "Upstox NSE/BSE option chain API" });
   }
   return sendJson(response, 404, { error: "API route not found." });
 }
