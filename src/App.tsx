@@ -786,27 +786,12 @@ function App() {
         setScreenerError(screenerResult.reason instanceof Error ? screenerResult.reason.message : "Could not load the NSE OI ranking.");
       }
       setMarketDataUpdatedAt(updatedAt);
-      const allKeys = [...nextInstruments.equity, ...nextInstruments.commodity, ...candidates]
-        .map((item) => item.instrumentKey).filter(Boolean);
-      let quotes: Record<string, Quote> = {};
-      if (status.upstoxConnected && allKeys.length > 0) {
-        try {
-          const uniqueKeys = [...new Set(allKeys)];
-          const quoteResults = await Promise.all(Array.from({ length: Math.ceil(uniqueKeys.length / 100) }, (_, index) =>
-            api<{ quotes: Record<string, Quote> }>(`/api/quotes?keys=${encodeURIComponent(uniqueKeys.slice(index * 100, (index + 1) * 100).join(","))}`, { signal: controller.signal }),
-          ));
-          quotes = Object.assign({}, ...quoteResults.map((result) => result.quotes));
-          if (!cancelled) setIndexQuotes(quotes);
-        } catch (error) {
-          if (!cancelled) setPageError(error instanceof Error ? error.message : "Could not load market overview quotes.");
-        }
-      }
       if (!cancelled) {
         try {
           localStorage.setItem(cacheKey, JSON.stringify({
             instruments: nextInstruments, screenerCandidates: candidates,
             screenerScanned: scanned, screenerLoaded: Boolean(status.upstoxConnected && screenerResult.status === "fulfilled"),
-            updatedAt, quotes,
+            updatedAt,
           }));
         } catch { /* Browser storage may be unavailable or full. */ }
         setCatalogLoading(false);
