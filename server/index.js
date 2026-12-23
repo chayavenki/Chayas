@@ -1535,7 +1535,7 @@ async function serveApi(request, response, url) {
     if (!["CE", "PE"].includes(side)) return sendJson(response, 400, { error: "Option side must be CE or PE." });
     const authorized = await getAuthorizedKeys([underlyingKey]);
     if (authorized.length !== 1) return sendJson(response, 400, { error: "Underlying instrument key is not in the current Upstox instrument master." });
-    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(expiry) || !Number.isFinite(Date.parse(`${expiry}T00:00:00Z`))) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || !Number.isFinite(Date.parse(`${expiry}T00:00:00Z`))) {
       return sendJson(response, 400, { error: "A valid expiry date is required." });
     }
     const master = await fetchInstrumentMaster();
