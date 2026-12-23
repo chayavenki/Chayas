@@ -1,0 +1,54 @@
+name: Deploy to Google Cloud Run
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cloud-run-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+
+      - name: Deploy Chayas
+        run: |
+          gcloud run deploy chayas \
+            --source . \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --region asia-south1 \
+            --platform managed \
+            --allow-unauthenticated \
+            --max-instances 1 \
+            --timeout 3600 \
+            --port 8080 \
+            --service-account "${{ secrets.GCP_RUNTIME_SERVICE_ACCOUNT }}" \
+            --set-env-vars "NODE_ENV=production,FIREBASE_PROJECT_ID=${{ vars.FIREBASE_PROJECT_ID }},FIREBASE_API_KEY=${{ vars.FIREBASE_API_KEY }},FIREBASE_AUTH_DOMAIN=${{ vars.FIREBASE_AUTH_DOMAIN }},FIREBASE_APP_ID=${{ vars.FIREBASE_APP_ID }},FIREBASE_SERVICE_ACCOUNT_ID=${{ secrets.GCP_RUNTIME_SERVICE_ACCOUNT }},TWILIO_ACCOUNT_SID=${{ vars.TWILIO_ACCOUNT_SID }},TWILIO_FROM_NUMBER=${{ vars.TWILIO_FROM_NUMBER }},RESEND_FROM_EMAIL=${{ vars.RESEND_FROM_EMAIL }}" \
+            --set-secrets "APP_SESSION_SECRET=pulseoptimus-prime-session-secret:latest,DAILY_TOKEN_JOB_SECRET=pulseoptimus-daily-token-job-secret:latest,TWILIO_AUTH_TOKEN=twilio-auth-token:latest,RESEND_API_KEY=resend-api-key:latest"
+
+      - name: Show deployed service URL
+        run: |
+          gcloud run services describe chayas \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --region asia-south1 \
+            --format="value(status.url)"
