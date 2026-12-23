@@ -1910,14 +1910,14 @@ server.on("upgrade", async (request, socket, head) => {
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
   const session = getAppSession(request);
   if (url.pathname !== "/ws" || !isAllowedOrigin(request) || !session || !decryptToken(request)) {
-    socket.write("HTTP/1.1 401 Unauthorized\\r\\nConnection: close\\r\\n\\r\\n");
+    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     socket.destroy();
     return;
   }
   if (session.role === "user") {
     const activeUser = await accessRef(session.uid).get().catch(() => null);
     if (!activeUser?.exists || activeUser.get("status") !== "approved") {
-      socket.write("HTTP/1.1 403 Forbidden\\r\\nConnection: close\\r\\n\\r\\n");
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }
