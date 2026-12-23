@@ -190,3 +190,20 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .gemini-form .primary-button{align-self:stretch;white-space:nowrap}
 .gemini-form button:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:650px){.gemini-panel{padding:11px}.gemini-form{flex-direction:column}.gemini-form .primary-button{align-self:flex-start}}
+
+
+.option-intelligence{margin:12px 0;padding:12px;border:1px solid #2b3948;border-radius:6px;background:#0e151e}
+.option-intelligence-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.option-intelligence-head b,.option-intelligence-head small{display:block}
+.option-intelligence-head b{font-size:10px;color:#e3eaf3}
+.option-intelligence-head small,.option-intelligence-note{font-size:8px;line-height:1.5;color:#78889c;margin-top:4px}
+.option-ready,.option-blocked{font:8px "DM Mono",monospace;letter-spacing:.5px;padding:4px 6px;border-radius:4px;white-space:nowrap}
+.option-ready{color:#6dcba6;border:1px solid #285342;background:#14251f}
+.option-blocked{color:#dfb66f;border:1px solid #4b412e;background:#211e18}
+.option-block-note{font-size:9px;line-height:1.5;color:#d6b779;margin:10px 0 2px}
+.option-candidate-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-top:10px}
+.option-candidate{display:grid;gap:5px;padding:9px;border:1px solid #263747;border-radius:5px;background:#131e2a}
+.option-candidate b{font-size:9px;color:#dce6f2}
+.option-candidate span{font:8px "DM Mono",monospace;color:#aab8c9}
+.option-candidate small{font-size:8px;color:#d4b477}
+.option-intelligence-note{display:block;margin-top:9px}
