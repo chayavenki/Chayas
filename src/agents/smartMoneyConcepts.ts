@@ -220,7 +220,6 @@ export function analyzeSmartMoney(candleInput: readonly Candle[]): SmartMoneySna
       : `A completed liquidity sweep was followed by a later close through the opposing swing, confirming a ${mssDirection} shift.`,
     mssTime === undefined ? {} : { candleTime: mssTime });
   const gaps = findGaps(candles.slice(-30));
-  const latestGap = gaps[gaps.length - 1];
   const dealingHigh = latestHigh?.price ?? Math.max(...candles.slice(-20).map((c) => c.high));
   const dealingLow = latestLow?.price ?? Math.min(...candles.slice(-20).map((c) => c.low));
   const irl = gaps.slice().reverse().find((gap) => gap.low >= dealingLow && gap.high <= dealingHigh) ?? null;
