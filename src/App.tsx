@@ -211,9 +211,13 @@ function App() {
     commodity: [],
   });
   const [catalogLoading, setCatalogLoading] = useState(false);
-  const [selectedKey, setSelectedKey] = useState("");
+  const [selectedKey, setSelectedKey] = useState(() => {
+    try { return sessionStorage.getItem("chayas.selectedInstrument") ?? ""; } catch { return ""; }
+  });
   const [timeframe, setTimeframe] = useState<Timeframe>("5m");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => {
+    try { return sessionStorage.getItem("chayas.stockSearch") ?? ""; } catch { return ""; }
+  });
   const [quote, setQuote] = useState<Quote | null>(null);
   const [indexQuotes, setIndexQuotes] = useState<Record<string, Quote>>({});
   const [modelSnapshot, setModelSnapshot] = useState<LiveTickModelSnapshot | null>(null);
@@ -242,7 +246,6 @@ function App() {
   const [screenerError, setScreenerError] = useState("");
   const [screenerScanned, setScreenerScanned] = useState(0);
   const [marketDataUpdatedAt, setMarketDataUpdatedAt] = useState<number | null>(null);
-  const marketOverviewLoadedUidRef = useRef("");
 
   const paperStateLoadedUidRef = useRef("");
   const paperSaveTimerRef = useRef<number | null>(null);
@@ -425,6 +428,7 @@ function App() {
             instruments: groupInstruments,
             screenerCandidates: result.candidates,
             screenerScanned: result.scanned,
+            screenerLoaded: true,
             updatedAt: result.generatedAt ?? Date.now(),
           }));
         } catch { /* Browser storage may be unavailable or full. */ }
@@ -744,12 +748,11 @@ function App() {
         if (Number.isFinite(cached.screenerScanned)) setScreenerScanned(cached.screenerScanned);
         if (Number.isFinite(cached.updatedAt)) setMarketDataUpdatedAt(cached.updatedAt);
         if (cached.quotes && typeof cached.quotes === "object") setIndexQuotes(cached.quotes);
-        hasCachedOverview = true;
-        marketOverviewLoadedUidRef.current = uid;
+        hasCachedOverview = !status.upstoxConnected || cached.screenerLoaded === true;
       }
     } catch { /* Ignore a malformed or unavailable browser cache. */ }
 
-    if (hasCachedOverview || marketOverviewLoadedUidRef.current === uid) return;
+    if (hasCachedOverview) return;
     const controller = new AbortController();
     setCatalogLoading(true);
     setScreenerLoading(Boolean(status.upstoxConnected));
@@ -802,10 +805,10 @@ function App() {
         try {
           localStorage.setItem(cacheKey, JSON.stringify({
             instruments: nextInstruments, screenerCandidates: candidates,
-            screenerScanned: scanned, updatedAt, quotes,
+            screenerScanned: scanned, screenerLoaded: Boolean(status.upstoxConnected && screenerResult.status === "fulfilled"),
+            updatedAt, quotes,
           }));
         } catch { /* Browser storage may be unavailable or full. */ }
-        marketOverviewLoadedUidRef.current = uid;
         setCatalogLoading(false);
         setScreenerLoading(false);
       }
@@ -821,8 +824,12 @@ function App() {
   }, [status?.authenticated, status?.user?.uid, status?.upstoxConnected]);
 
   useEffect(() => {
-    try { sessionStorage.setItem("chayas.activePage", page); } catch { /* Optional page preference. */ }
-  }, [page]);
+    try {
+      sessionStorage.setItem("chayas.activePage", page);
+      sessionStorage.setItem("chayas.selectedInstrument", selectedKey);
+      sessionStorage.setItem("chayas.stockSearch", search);
+    } catch { /* Optional navigation preferences. */ }
+  }, [page, search, selectedKey]);
 
   useEffect(() => {
     if (!status?.authenticated || search.trim().length < 2) {
@@ -879,24 +886,28 @@ function App() {
   }, [activeInstrument, status?.upstoxConnected]);
 
   useEffect(() => {
-    const indexes = groupInstruments.equity;
-    if (!status?.upstoxConnected || indexes.length === 0) return;
+    const instruments = [...Object.values(groupInstruments).flat(), ...screenerCandidates];
+    const keys = [...new Set(instruments.map((item) => item.instrumentKey).filter(Boolean))];
+    if (!status?.upstoxConnected || keys.length === 0) return;
     const controller = new AbortController();
-    const loadIndexQuotes = () => api<{ quotes: Record<string, Quote> }>(
-      `/api/quotes?keys=${encodeURIComponent(indexes.map((item) => item.instrumentKey).join(","))}`,
-      { signal: controller.signal },
-    ).then((result) => {
-      setIndexQuotes(result.quotes);
-    }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setPageError(error instanceof Error ? error.message : "Could not load index quotes.");
-    });
-    void loadIndexQuotes();
-    const timer = window.setInterval(loadIndexQuotes, 15_000);
+    const loadMarketQuotes = async () => {
+      try {
+        const batches = Array.from({ length: Math.ceil(keys.length / 100) }, (_, index) => keys.slice(index * 100, (index + 1) * 100));
+        const results = await Promise.all(batches.map((batch) => api<{ quotes: Record<string, Quote> }>(
+          `/api/quotes?keys=${encodeURIComponent(batch.join(","))}`, { signal: controller.signal },
+        )));
+        if (!controller.signal.aborted) setIndexQuotes(Object.assign({}, ...results.map((result) => result.quotes)));
+      } catch (error) {
+        if (!controller.signal.aborted) setPageError(error instanceof Error ? error.message : "Could not load market overview quotes.");
+      }
+    };
+    void loadMarketQuotes();
+    const timer = window.setInterval(loadMarketQuotes, 15_000);
     return () => {
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [groupInstruments.equity, status?.upstoxConnected]);
+  }, [groupInstruments, screenerCandidates, status?.upstoxConnected]);
 
   useEffect(() => {
     if (!status?.upstoxConnected || !activeInstrument) {
