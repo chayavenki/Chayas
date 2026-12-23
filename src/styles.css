@@ -222,3 +222,48 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .backtest-table th{color:#77869a;font-size:8px;letter-spacing:.5px}
 .backtest-notes{padding-left:17px;color:#7d8da0;font-size:8px;line-height:1.6}
 @media(max-width:650px){.backtest-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.backtest-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.backtest-table{font-size:8px}}
+
+
+/* High-visibility sunlight mode: opaque surfaces and strong text contrast. */
+.sunlight-mode{color:#111827;background:#f4f6f8;--bg:#f4f6f8;--panel:#ffffff;--panel-light:#eef2f6;--stroke:#9aa6b2;--muted:#374151;--text:#111827;--blue:#174ea6;--green:#087443;--red:#b42318;--amber:#8a4b08}
+.sunlight-mode,.sunlight-mode body{background:#f4f6f8;color:#111827}
+.sunlight-mode .sidebar,.sunlight-mode .topbar,.sunlight-mode .panel,.sunlight-mode .instrument-summary,.sunlight-mode .instrument-card,.sunlight-mode .home-market,.sunlight-mode .home-market-card,.sunlight-mode .account-panel,.sunlight-mode .onboarding-panel,.sunlight-mode .account-mini,.sunlight-mode .modal,.sunlight-mode .agent-panel,.sunlight-mode .agent-consensus,.sunlight-mode .live-models,.sunlight-mode .live-model-card,.sunlight-mode .option-intelligence,.sunlight-mode .gemini-panel,.sunlight-mode .auth-card{background:#fff!important;color:#111827!important;border-color:#8995a3!important;backdrop-filter:none!important;box-shadow:none!important}
+.sunlight-mode .sidebar{background:#e9edf2!important}
+.sunlight-mode .topbar{border-bottom:2px solid #64748b}
+.sunlight-mode .breadcrumb,.sunlight-mode .breadcrumb strong,.sunlight-mode .panel-subtitle,.sunlight-mode .microcopy,.sunlight-mode .metric span,.sunlight-mode .stat span,.sunlight-mode .watch-item small,.sunlight-mode .account-mini small,.sunlight-mode .agent-panel-heading>span,.sunlight-mode .agent-waiting,.sunlight-mode .footer,.sunlight-mode .market-time,.sunlight-mode .page-heading p,.sunlight-mode .side-label,.sunlight-mode .side-market-title,.sunlight-mode .sidebar-foot{color:#374151!important}
+.sunlight-mode h1,.sunlight-mode h2,.sunlight-mode h3,.sunlight-mode b,.sunlight-mode strong,.sunlight-mode .nav-button,.sunlight-mode .watch-item,.sunlight-mode .metric b,.sunlight-mode .stat b,.sunlight-mode .agent-panel-heading>b{color:#111827!important}
+.sunlight-mode .nav-button:hover,.sunlight-mode .nav-button.active,.sunlight-mode .instrument-card:hover,.sunlight-mode .instrument-card.active,.sunlight-mode .watch-item:hover,.sunlight-mode .watch-item.selected{background:#dbeafe!important;color:#111827!important}
+.sunlight-mode input,.sunlight-mode textarea,.sunlight-mode select,.sunlight-mode .input-wrap,.sunlight-mode .instrument-search{background:#fff!important;color:#111827!important;border:1px solid #64748b!important}
+.sunlight-mode button{filter:none}
+.sunlight-mode .secondary-button,.sunlight-mode .icon-button,.sunlight-mode .sunlight-toggle{background:#fff!important;color:#111827!important;border:1px solid #475569!important}
+.sunlight-mode .primary-button,.sunlight-mode .connect-button{background:#174ea6!important;color:#fff!important}
+.sunlight-mode .notice,.sunlight-mode .connection-warning{background:#fff7db!important;color:#5c3b00!important;border:1px solid #9a6700!important}
+.sunlight-mode .notice b,.sunlight-mode .notice button{color:#5c3b00!important}
+.sunlight-mode .tag-neutral,.sunlight-mode .feed-pill{background:#fff!important;color:#253247!important;border-color:#64748b!important}
+.sunlight-mode .positive,.sunlight-mode .pass-text{color:#087443!important}
+.sunlight-mode .negative{color:#b42318!important}
+.sunlight-mode .chart-empty,.sunlight-mode .signal-empty,.sunlight-mode .empty-positions,.sunlight-mode .empty-search{color:#374151!important}
+.sunlight-mode .chain-row,.sunlight-mode .chain-underlying,.sunlight-mode .position-row,.sunlight-mode .gate-item{color:#111827!important;border-color:#9aa6b2!important}
+.sunlight-mode .chain-row b,.sunlight-mode .chain-underlying b{color:#111827!important}
+.sunlight-mode .chain-row.atm{background:#dbeafe!important}
+.sunlight-mode .footer{border-color:#9aa6b2}
+.sunlight-mode .brand small,.sunlight-mode .brand strong{color:#111827!important}
+.sunlight-mode .avatar{background:#dbeafe;color:#111827}
+.sunlight-mode .sidebar-logout{color:#253247}
+.sunlight-mode .sunlight-toggle{font-size:10px;padding:7px 9px;border-radius:5px;font-weight:700;white-space:nowrap}
+@media(max-width:650px){
+  .sidebar{inset:auto 0 0 0;width:100%;height:64px;padding:5px 8px calc(5px + env(safe-area-inset-bottom));display:block;border-right:0;border-top:1px solid #344253;box-shadow:0 -5px 18px rgba(0,0,0,.25)}
+  .sidebar .brand,.sidebar .side-label,.sidebar .side-market-title,.sidebar .watchlist,.sidebar .sidebar-spacer,.sidebar .account-mini,.sidebar .sidebar-logout,.sidebar .sidebar-foot{display:none!important}
+  .sidebar .main-nav{height:100%;margin:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+  .sidebar .nav-button{height:100%;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:3px;padding:4px 2px;font-size:10px;line-height:1.1;text-align:center}
+  .sidebar .nav-button>span{width:auto;font-size:17px;line-height:1}
+  .sidebar .nav-button i{right:calc(50% - 2px);bottom:3px}
+  .main{margin-left:0;padding-bottom:calc(70px + env(safe-area-inset-bottom));min-width:0}
+  .top-actions{gap:5px}
+  .sunlight-mode .sidebar{background:#e9edf2!important}
+  .sunlight-toggle{font-size:8px!important;padding:6px 5px!important}
+}
+@media(min-width:651px) and (max-width:920px){
+  .sidebar{width:72px;padding:18px 7px}
+  .main{margin-left:72px}
+}
