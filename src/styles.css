@@ -207,3 +207,18 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .option-candidate span{font:8px "DM Mono",monospace;color:#aab8c9}
 .option-candidate small{font-size:8px;color:#d4b477}
 .option-intelligence-note{display:block;margin-top:9px}
+
+.backtest-panel{margin-bottom:14px;padding:15px}
+.backtest-controls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:15px 0}
+.backtest-controls label{display:grid;gap:5px;color:#9aa9bb;font-size:9px}
+.backtest-controls input,.backtest-controls select{width:100%;min-width:0;height:31px;border:1px solid #2b3948;border-radius:4px;background:#0e151e;color:#e1e8f0;padding:0 8px;font:10px "DM Mono",monospace}
+.backtest-controls .backtest-check{display:flex;align-items:center;gap:7px}
+.backtest-controls .backtest-check input{width:auto;height:auto}
+.backtest-status,.backtest-subline{font-size:9px;color:#8392a5;margin:8px 0}
+.backtest-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px 10px;padding:14px 0;border-top:1px solid #202b37;border-bottom:1px solid #202b37}
+.backtest-table-wrap{overflow-x:auto;margin-top:12px}
+.backtest-table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:9px}
+.backtest-table th,.backtest-table td{text-align:left;padding:8px;border-bottom:1px solid #202b37;color:#aab6c5}
+.backtest-table th{color:#77869a;font-size:8px;letter-spacing:.5px}
+.backtest-notes{padding-left:17px;color:#7d8da0;font-size:8px;line-height:1.6}
+@media(max-width:650px){.backtest-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.backtest-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.backtest-table{font-size:8px}}
