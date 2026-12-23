@@ -35,7 +35,7 @@ import {
   type MarketBias,
 } from "./agents/marketAnalysisAgents";
 import { evaluateTradeGate } from "./agents/tradeDecision";
-import { analyzeOptionChain } from "./agents/derivativesIntelligence";
+import { analyzeOptionChain, evaluateOptionReadiness } from "./agents/derivativesIntelligence";
 import { evaluateMultiTimeframeConfirmation } from "./agents/multiTimeframeConfirmation";
 import { analyzeSmartMoney, type SmartMoneySnapshot } from "./agents/smartMoneyConcepts";
 import { BacktestingPanel } from "./BacktestingPanel";
@@ -1889,7 +1889,7 @@ function App() {
         )}
         <footer className="footer"><span>Chayas · Upstox market data</span><span>Paper simulation only · Not investment advice</span></footer>
       </main>
-      {showChain && activeInstrument && <OptionChainModal instrument={activeInstrument} analysis={agentAnalysis} tradeGateAllowed={tradeGate.allowed && multiTimeframe.allowed} tradeGateBias={tradeGate.bias} underlyingQuoteFresh={quoteFresh} chainUpdatedAt={chainUpdatedAt} price={price} rows={chainRows} expiries={chainExpiries} loading={chainLoading} error={chainError} expiry={chainExpiry} onExpiryChange={setChainExpiry} onClose={() => setShowChain(false)} />}
+      {showChain && activeInstrument && <OptionChainModal instrument={activeInstrument} analysis={agentAnalysis} tradeGateAllowed={tradeGate.allowed && multiTimeframe.allowed} tradeGateBias={tradeGate.bias} underlyingQuoteReceivedAt={quote?.receivedAt ?? null} chainUpdatedAt={chainUpdatedAt} price={price} rows={chainRows} expiries={chainExpiries} loading={chainLoading} error={chainError} expiry={chainExpiry} onExpiryChange={setChainExpiry} onClose={() => setShowChain(false)} />}
       {showConnect && <ConnectModal status={status} onClose={() => setShowConnect(false)} onConnect={() => { window.location.href = "/api/auth/upstox"; }} />}
       {message && <div className="toast" role="status">{message}</div>}
     </div>
@@ -2166,7 +2166,7 @@ function OptionChainModal({
   analysis,
   tradeGateAllowed,
   tradeGateBias,
-  underlyingQuoteFresh,
+  underlyingQuoteReceivedAt,
   chainUpdatedAt,
   price,
   rows,
@@ -2181,7 +2181,7 @@ function OptionChainModal({
   analysis: AgentAnalysis | null;
   tradeGateAllowed: boolean;
   tradeGateBias: MarketBias;
-  underlyingQuoteFresh: boolean;
+  underlyingQuoteReceivedAt: number | null;
   chainUpdatedAt: number | null;
   price: number | null;
   rows: OptionStrike[];
@@ -2193,9 +2193,16 @@ function OptionChainModal({
   onClose: () => void;
 }) {
   const visibleRows = price === null ? rows : rows.filter((row) => Math.abs(row.strike - price) <= 500);
-  const analysisFresh = Boolean(analysis && Date.now() - analysis.updatedAt >= 0 && Date.now() - analysis.updatedAt <= 30_000 && analysis.consensus.status === "ready");
-  const chainFresh = chainUpdatedAt !== null && Date.now() - chainUpdatedAt >= 0 && Date.now() - chainUpdatedAt <= 20_000;
-  const optionGateAllowed = tradeGateAllowed && analysisFresh && underlyingQuoteFresh && chainFresh && !loading && !error && instrument.exchange !== "MCX";
+  const optionReadiness = evaluateOptionReadiness({
+    tradeGateAllowed: tradeGateAllowed && Boolean(analysis?.consensus.status === "ready"),
+    analysisUpdatedAt: analysis?.updatedAt ?? null,
+    underlyingQuoteReceivedAt,
+    chainUpdatedAt,
+    exchange: instrument.exchange,
+    loading,
+    hasError: Boolean(error),
+  });
+  const optionGateAllowed = optionReadiness.allowed;
   const optionAnalysis = analyzeOptionChain(visibleRows, optionGateAllowed ? tradeGateBias : "neutral");
   const value = (number: number | null, compact = false) => number === null ? "—" : compact ? fmtCompact(number) : fmtPrice(number);
   const atTheMoneyStrike = visibleRows.length > 0 && price !== null
@@ -2221,7 +2228,7 @@ function OptionChainModal({
     </div>}
     <section className="option-intelligence" aria-label="CE and PE research shortlist">
       <div className="option-intelligence-head"><div><b>AI derivatives research</b><small>Uses current option-chain quotes and the latest market-agent consensus.</small></div><span className={optionAnalysis.status === "ready" ? "option-ready" : "option-blocked"}>{optionAnalysis.status === "ready" ? "RESEARCH FILTERS PASSED" : "NO SETUP"}</span></div>
-      {!optionGateAllowed && <p className="option-block-note">{instrument.exchange === "MCX" ? "MCX option Greeks are unavailable; the CE/PE delta and IV screen is disabled." : !tradeGateAllowed ? "Full trade gate and 5m/15m/1h confirmation have not passed. No CE/PE shortlist is shown." : !underlyingQuoteFresh ? "Underlying quote is stale. No CE/PE shortlist is shown." : !chainFresh ? "Option-chain snapshot is stale or unavailable. No CE/PE shortlist is shown." : loading || error ? "Waiting for a successful option-chain refresh." : "Waiting for fresh market-agent analysis."}</p>}
+      {!optionGateAllowed && <p className="option-block-note">{optionReadiness.reasons.join(" ")}</p>}
       {optionGateAllowed && optionAnalysis.status === "blocked" && <p className="option-block-note">{optionAnalysis.blockedReasons.join(" ")}</p>}
       {optionGateAllowed && optionAnalysis.status === "ready" && (optionAnalysis.call || optionAnalysis.put) && <div className="option-candidate-grid">
         {[optionAnalysis.call, optionAnalysis.put].filter((item) => item !== null).map((item) => <div className="option-candidate" key={item!.instrumentKey}>
