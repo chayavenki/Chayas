@@ -523,15 +523,30 @@ async function getInstrumentCatalog(group, query = "") {
   }
   if (group === "commodity") {
     const now = Date.now();
-    return commodityAliases.map((alias) => {
-      const item = rows
-        .filter((row) => row.segment === "MCX_FO"
-          && row.instrument_type === "FUT"
-          && row.trading_symbol?.toUpperCase().startsWith(alias.contractPrefix)
-          && Number(row.expiry) > now)
-        .sort((left, right) => Number(left.expiry) - Number(right.expiry))[0];
-      return item ? { ...normalizeInstrument(item, "commodity"), name: alias.name, symbol: alias.symbol } : null;
-    }).filter(Boolean);
+    const frontMonthByUnderlying = new Map();
+    for (const row of rows) {
+      if (row.segment !== "MCX_FO" || row.instrument_type !== "FUT"
+        || !row.instrument_key || !(Number(row.expiry) > now)) continue;
+      const root = String(row.underlying_symbol || row.name || row.trading_symbol?.split(/\s+FUT\b/i)[0] || "").trim();
+      if (!root) continue;
+      const key = root.toUpperCase();
+      const previous = frontMonthByUnderlying.get(key);
+      if (!previous || Number(row.expiry) < Number(previous.expiry)) {
+        frontMonthByUnderlying.set(key, row);
+      }
+    }
+    return [...frontMonthByUnderlying.values()]
+      .sort((left, right) => String(left.name || left.trading_symbol).localeCompare(String(right.name || right.trading_symbol)))
+      .map((row) => {
+        const root = String(row.underlying_symbol || row.name || row.trading_symbol?.split(/\s+FUT\b/i)[0] || "").trim();
+        const alias = commodityAliases.find((item) => root.toUpperCase().startsWith(item.symbol)
+          || row.trading_symbol?.toUpperCase().startsWith(item.contractPrefix));
+        return {
+          ...normalizeInstrument(row, "commodity"),
+          name: alias?.name ?? row.name ?? root,
+          symbol: alias?.symbol ?? root,
+        };
+      });
   }
   if (group === "stocks") {
     if (normalizedQuery.length < 2) return [];
@@ -657,6 +672,123 @@ function parseQuote(instrumentKey, data) {
     low: Number.isFinite(Number(data.ohlc?.low)) ? Number(data.ohlc.low) : null,
     lastTradeTime: Number.isFinite(Number(data.last_trade_time)) ? Number(data.last_trade_time) : null,
     receivedAt: Date.now(),
+  };
+}
+
+
+async function buildStockScreener(token) {
+  const master = await fetchInstrumentMaster();
+  const now = Date.now();
+  const equityByKey = new Map(master
+    .filter((row) => row.segment === "NSE_EQ" && row.instrument_type === "EQ")
+    .map((row) => [row.instrument_key, row]));
+  const optionRows = master.filter((row) => row.segment === "NSE_FO"
+    && ["CE", "PE"].includes(row.instrument_type)
+    && row.underlying_type === "EQUITY"
+    && row.underlying_key && equityByKey.has(row.underlying_key)
+    && Number(row.expiry) > now);
+  const underlyings = [...new Set(optionRows.map((row) => row.underlying_key))];
+  if (underlyings.length === 0) {
+    return { candidates: [], scanned: 0, source: "Upstox NSE F&O option-chain open interest" };
+  }
+
+  const quoteMap = new Map();
+  for (let offset = 0; offset < underlyings.length; offset += 500) {
+    const batch = underlyings.slice(offset, offset + 500);
+    const query = new URLSearchParams({ instrument_key: batch.join(",") });
+    const result = await upstoxJson(`/v3/market-quote/quotes?${query}`, token);
+    for (const [key, value] of Object.entries(result.data ?? {})) {
+      const instrumentKey = value.instrument_token ?? key.replace(":", "|");
+      const quote = parseQuote(instrumentKey, value);
+      if (quote) quoteMap.set(instrumentKey, quote);
+    }
+  }
+
+  const expiryByUnderlying = new Map();
+  for (const row of optionRows) {
+    const previous = expiryByUnderlying.get(row.underlying_key);
+    if (!previous || Number(row.expiry) < Number(previous.expiry)) {
+      expiryByUnderlying.set(row.underlying_key, row);
+    }
+  }
+
+  const candidates = [];
+  let cursor = 0;
+  let scanned = 0;
+  const workers = Array.from({ length: Math.min(5, underlyings.length) }, async () => {
+    while (cursor < underlyings.length) {
+      const instrumentKey = underlyings[cursor++];
+      const expiryRow = expiryByUnderlying.get(instrumentKey);
+      if (!expiryRow) continue;
+      const expiry = new Date(Number(expiryRow.expiry)).toISOString().slice(0, 10);
+      try {
+        const params = new URLSearchParams({ instrument_key: instrumentKey, expiry_date: expiry });
+        const chain = await upstoxJson(`/v2/option/chain?${params}`, token);
+        const rows = chain.data ?? [];
+        if (rows.length === 0) continue;
+        const callOi = rows.reduce((sum, row) => sum + (finiteOrNull(row.call_options?.market_data?.oi) ?? 0), 0);
+        const putOi = rows.reduce((sum, row) => sum + (finiteOrNull(row.put_options?.market_data?.oi) ?? 0), 0);
+        const totalOi = callOi + putOi;
+        if (totalOi <= 0) continue;
+        scanned += 1;
+        const quote = quoteMap.get(instrumentKey);
+        const stock = equityByKey.get(instrumentKey);
+        const callMax = rows.reduce((best, row) => (finiteOrNull(row.call_options?.market_data?.oi) ?? 0) > (finiteOrNull(best?.call_options?.market_data?.oi) ?? 0) ? row : best, null);
+        const putMax = rows.reduce((best, row) => (finiteOrNull(row.put_options?.market_data?.oi) ?? 0) > (finiteOrNull(best?.put_options?.market_data?.oi) ?? 0) ? row : best, null);
+        candidates.push({
+          instrumentKey,
+          symbol: stock?.trading_symbol ?? instrumentKey,
+          name: stock?.name ?? stock?.short_name ?? stock?.trading_symbol ?? instrumentKey,
+          lastPrice: quote?.lastPrice ?? null,
+          changePercent: quote?.previousClose && quote.previousClose > 0
+            ? (quote.lastPrice - quote.previousClose) / quote.previousClose * 100 : null,
+          volume: quote?.volume ?? null,
+          expiry,
+          callOi,
+          putOi,
+          totalOi,
+          pcr: callOi > 0 ? putOi / callOi : null,
+          maxCallOiStrike: callMax ? finiteOrNull(callMax.strike_price) : null,
+          maxPutOiStrike: putMax ? finiteOrNull(putMax.strike_price) : null,
+        });
+      } catch {
+        // An unavailable option chain is excluded; it must not be ranked as zero or guessed.
+      }
+    }
+  });
+  await Promise.all(workers);
+
+  // Blend relative ranks so large OI values and percentage moves can be compared
+  // without one raw unit dominating the other. Absolute daily move treats sharp
+  // rises and falls as equally notable; the signed move remains visible in the UI.
+  const percentileRank = (value, values) => {
+    if (!Number.isFinite(value) || values.length <= 1) return 0.5;
+    const below = values.filter((candidate) => candidate < value).length;
+    const equal = values.filter((candidate) => candidate === value).length;
+    return (below + Math.max(0, equal - 1) / 2) / (values.length - 1);
+  };
+  const oiValues = candidates.map((item) => item.totalOi).filter(Number.isFinite);
+  const moveValues = candidates
+    .map((item) => item.changePercent === null ? null : Math.abs(item.changePercent))
+    .filter((value) => value !== null && Number.isFinite(value));
+  for (const item of candidates) {
+    const oiStrength = percentileRank(item.totalOi, oiValues);
+    const dailyMove = item.changePercent === null
+      ? 0.5
+      : percentileRank(Math.abs(item.changePercent), moveValues);
+    item.oiStrengthScore = Math.round(oiStrength * 100);
+    item.dailyMoveScore = item.changePercent === null ? null : Math.round(dailyMove * 100);
+    item.combinedScore = Math.round((oiStrength * 0.7 + dailyMove * 0.3) * 1000) / 10;
+  }
+  candidates.sort((left, right) => right.combinedScore - left.combinedScore
+    || right.totalOi - left.totalOi
+    || Math.abs(right.changePercent ?? 0) - Math.abs(left.changePercent ?? 0));
+  return {
+    candidates: candidates.slice(0, 10),
+    scanned,
+    rankingWeights: { openInterest: 70, dailyAbsolutePriceMove: 30 },
+    source: "Upstox NSE F&O nearest-expiry option chains and daily cash-market quote change; composite rank 70% OI / 30% absolute daily move",
+    generatedAt: Date.now(),
   };
 }
 
@@ -1138,6 +1270,33 @@ async function serveApi(request, response, url) {
     }
     return sendJson(response, 200, { updated: true, uid, status: decision === "approve" ? "approved" : "denied" });
   }
+  if (url.pathname === "/api/paper-state" && ["GET", "PUT"].includes(request.method)) {
+    if (!hasAppAccess(request, response)) return;
+    const session = getAppSession(request);
+    if (!session) return sendJson(response, 401, { error: "Account session expired. Sign in again." });
+    const userId = createHash("sha256").update(session.uid).digest("hex");
+    const document = firestore().collection("accounts").doc(userId).collection("paperTrading").doc("current");
+    if (request.method === "GET") {
+      try {
+        const saved = await document.get();
+        return sendJson(response, 200, { state: saved.exists ? saved.get("state") : null });
+      } catch (error) {
+        console.error("Could not load paper trading state:", error.message);
+        return sendJson(response, 503, { error: "Persistent paper trading storage is unavailable. Check Firestore setup and service permissions." });
+      }
+    }
+    const body = await readJsonBody(request, 4 * 1024 * 1024);
+    if (!isPaperTradingState(body.state)) {
+      return sendJson(response, 400, { error: "Paper trading state has an invalid shape." });
+    }
+    try {
+      await document.set({ state: body.state, updatedAt: FieldValue.serverTimestamp() });
+      return sendJson(response, 200, { saved: true });
+    } catch (error) {
+      console.error("Could not save paper trading state:", error.message);
+      return sendJson(response, 503, { error: "Persistent paper trading storage is unavailable. Check Firestore setup and service permissions." });
+    }
+  }
   if (url.pathname === "/api/logout" && request.method === "POST") {
     const uid = getAppSession(request)?.uid;
     clearCookie(response, appCookie);
@@ -1348,6 +1507,14 @@ async function serveApi(request, response, url) {
     const instruments = await getInstrumentCatalog(group, query);
     return sendJson(response, 200, { instruments, source: "Upstox instrument master", updatedAt: instrumentsCacheTime });
   }
+
+  if (url.pathname === "/api/stock-screener" && request.method === "GET") {
+    if (!hasAppAccess(request, response)) return;
+    const token = decryptToken(request);
+    if (!token) return sendJson(response, 401, { error: "Connect Upstox before running the stock screener." });
+    const result = await buildStockScreener(token);
+    return sendJson(response, 200, result);
+  }
   if (url.pathname === "/api/quotes" && request.method === "GET") {
     if (!hasAppAccess(request, response)) return;
     const token = decryptToken(request);
@@ -1400,26 +1567,119 @@ async function serveApi(request, response, url) {
     })).filter((candle) => Number.isFinite(candle.time) && Number.isFinite(candle.close));
     return sendJson(response, 200, { candles, source: "Upstox historical candle API", timeframe, instrumentKey });
   }
+  if (url.pathname === "/api/option-contracts" && request.method === "GET") {
+    if (!hasAppAccess(request, response)) return;
+    const token = decryptToken(request);
+    if (!token) return sendJson(response, 401, { error: "Connect Upstox before requesting option contracts." });
+    const underlyingKey = url.searchParams.get("instrumentKey") ?? "";
+    const expiry = url.searchParams.get("expiry") ?? "";
+    const side = url.searchParams.get("side") ?? "";
+    if (!["CE", "PE"].includes(side)) return sendJson(response, 400, { error: "Option side must be CE or PE." });
+    const authorized = await getAuthorizedKeys([underlyingKey]);
+    if (authorized.length !== 1) return sendJson(response, 400, { error: "Underlying instrument key is not in the current Upstox instrument master." });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || !Number.isFinite(Date.parse(`${expiry}T00:00:00Z`))) {
+      return sendJson(response, 400, { error: "A valid expiry date is required." });
+    }
+    const master = await fetchInstrumentMaster();
+    const contracts = master.filter((item) =>
+      item.underlying_key === underlyingKey
+      && ["NSE_FO", "BSE_FO", "MCX_FO"].includes(item.segment)
+      && item.instrument_type === side
+      && new Date(Number(item.expiry)).toISOString().slice(0, 10) === expiry
+      && item.instrument_key
+      && Number.isFinite(Number(item.strike_price))
+      && Number(item.strike_price) > 0
+    ).sort((a, b) => Number(a.strike_price) - Number(b.strike_price)).slice(0, 500)
+      .map((item) => ({
+        instrumentKey: item.instrument_key,
+        symbol: item.trading_symbol,
+        side,
+        strike: Number(item.strike_price),
+        expiry,
+        lotSize: Number(item.lot_size) || 1,
+      }));
+    return sendJson(response, 200, { contracts, expiry, side, source: "Current Upstox instrument master" });
+  }
   if (url.pathname === "/api/option-chain" && request.method === "GET") {
     if (!hasAppAccess(request, response)) return;
     const token = decryptToken(request);
     if (!token) return sendJson(response, 401, { error: "Connect Upstox before requesting an option chain." });
     const instrumentKey = url.searchParams.get("instrumentKey") ?? "";
     const authorized = await getAuthorizedKeys([instrumentKey]);
-    if (authorized.length !== 1) return sendJson(response, 400, { error: "Instrument key is not in the current Upstox instrument master." });
+    if (authorized.length !== 1) return sendJson(response, 400, { error: "Underlying instrument key is not in the current Upstox instrument master." });
     const master = await fetchInstrumentMaster();
-    const expiries = [...new Set(master
-      .filter((item) => item.underlying_key === instrumentKey
+    const mcxUnderlying = master.some((item) => item.instrument_key === instrumentKey
+      && item.segment === "MCX_FO" && item.instrument_type === "FUT");
+    const mcxContracts = mcxUnderlying
+      ? (await upstoxJson(`/v2/option/contract?${new URLSearchParams({ instrument_key: instrumentKey })}`, token)).data ?? []
+      : [];
+    const optionRows = mcxUnderlying
+      ? mcxContracts.filter((item) => ["CE", "PE"].includes(item.instrument_type)
+        && item.instrument_key && Number.isFinite(Number(item.strike_price))
+        && Number(item.strike_price) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(String(item.expiry))
+        && Date.parse(`${item.expiry}T00:00:00Z`) > Date.now())
+      : master.filter((item) => item.underlying_key === instrumentKey
         && ["NSE_FO", "BSE_FO"].includes(item.segment)
-        && Number(item.expiry) > Date.now())
-      .map((item) => new Date(Number(item.expiry)).toISOString().slice(0, 10)))]
-      .sort();
+        && ["CE", "PE"].includes(item.instrument_type)
+        && Number(item.expiry) > Date.now()
+        && item.instrument_key
+        && Number.isFinite(Number(item.strike_price))
+        && Number(item.strike_price) > 0);
+    const optionExpiry = (item) => mcxUnderlying
+      ? String(item.expiry).slice(0, 10)
+      : new Date(Number(item.expiry)).toISOString().slice(0, 10);
+    const expiries = [...new Set(optionRows.map(optionExpiry))].sort();
     if (expiries.length === 0) {
-      return sendJson(response, 404, { error: "No active option expiries for this underlying were found in the Upstox instrument master." });
+      return sendJson(response, 404, { error: mcxUnderlying
+        ? "No MCX option contracts for this commodity were found in the current Upstox instrument master."
+        : "No active option expiries for this underlying were found in the Upstox instrument master." });
     }
     const requestedExpiry = url.searchParams.get("expiry");
     const expiry = requestedExpiry ?? expiries[0];
     if (!expiries.includes(expiry)) return sendJson(response, 400, { error: "Expiry date is not available for this underlying in the current Upstox instrument master." });
+
+    if (mcxUnderlying) {
+      const contracts = optionRows.filter((item) => optionExpiry(item) === expiry);
+      const strikes = new Map();
+      for (let offset = 0; offset < contracts.length; offset += 100) {
+        const batch = contracts.slice(offset, offset + 100);
+        const query = new URLSearchParams({ instrument_key: batch.map((item) => item.instrument_key).join(",") });
+        const result = await upstoxJson(`/v3/market-quote/quotes?${query}`, token);
+        const byKey = new Map(batch.map((item) => [item.instrument_key, item]));
+        for (const [key, data] of Object.entries(result.data ?? {})) {
+          const instrumentKeyForQuote = data.instrument_token ?? key.replace(":", "|");
+          const contract = byKey.get(instrumentKeyForQuote);
+          if (!contract) continue;
+          const quote = parseQuote(instrumentKeyForQuote, data);
+          if (!quote) continue;
+          const strike = Number(contract.strike_price);
+          const row = strikes.get(strike) ?? { strike, expiry, call: null, put: null };
+          const depth = data.depth ?? {};
+          const buy = Array.isArray(depth.buy) ? depth.buy[0] : null;
+          const sell = Array.isArray(depth.sell) ? depth.sell[0] : null;
+          const leg = {
+            instrumentKey: instrumentKeyForQuote,
+            ltp: quote.lastPrice,
+            volume: quote.volume,
+            oi: quote.openInterest,
+            bid: finiteOrNull(buy?.price),
+            bidQuantity: finiteOrNull(buy?.quantity),
+            ask: finiteOrNull(sell?.price),
+            askQuantity: finiteOrNull(sell?.quantity),
+            delta: null, gamma: null, theta: null, vega: null, iv: null,
+          };
+          if (contract.instrument_type === "CE") row.call = leg;
+          else row.put = leg;
+          strikes.set(strike, row);
+        }
+      }
+      return sendJson(response, 200, {
+        strikes: [...strikes.values()].sort((left, right) => left.strike - right.strike),
+        expiry, expiries,
+        source: "Upstox MCX option contracts + individual market quotes (Greeks not supplied by this route)",
+      });
+    }
+
     const query = new URLSearchParams({ instrument_key: instrumentKey, expiry_date: expiry });
     const result = await upstoxJson(`/v2/option/chain?${query}`, token);
     const strikes = (result.data ?? []).map((row) => ({
@@ -1430,7 +1690,7 @@ async function serveApi(request, response, url) {
       call: parseOptionLeg(row.call_options),
       put: parseOptionLeg(row.put_options),
     }));
-    return sendJson(response, 200, { strikes, expiry, expiries, source: "Upstox option chain API" });
+    return sendJson(response, 200, { strikes, expiry, expiries, source: "Upstox NSE/BSE option chain API" });
   }
   return sendJson(response, 404, { error: "API route not found." });
 }
@@ -1487,6 +1747,33 @@ function isSavedModelState(value, instrumentKey) {
       && Number.isFinite(sample.time)
       && isFiniteArray(sample.features, 4)
       && (sample.label === 0 || sample.label === 1)));
+}
+
+function isPaperPosition(value) {
+  return Boolean(value && typeof value === "object"
+    && typeof value.instrumentKey === "string" && value.instrumentKey.length <= 200
+    && typeof value.symbol === "string" && value.symbol.length <= 80
+    && value.side === "LONG"
+    && ["entry", "stop", "target", "risk"].every((key) => Number.isFinite(value[key]) && value[key] >= 0)
+    && Number.isSafeInteger(value.quantity) && value.quantity > 0
+    && typeof value.automatic === "boolean"
+    && Number.isSafeInteger(value.openedAt) && value.openedAt > 0);
+}
+function isClosedPaperTrade(value) {
+  return isPaperPosition(value)
+    && Number.isFinite(value.exit) && value.exit >= 0
+    && Number.isFinite(value.pnl)
+    && Number.isSafeInteger(value.closedAt) && value.closedAt > 0
+    && ["manual", "stop", "target"].includes(value.reason);
+}
+function isPaperTradingState(value) {
+  return Boolean(value && typeof value === "object"
+    && typeof value.tradeDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.tradeDate)
+    && Array.isArray(value.positions) && value.positions.length <= 500
+    && value.positions.every(isPaperPosition)
+    && Number.isFinite(value.realizedLoss) && value.realizedLoss >= 0
+    && Array.isArray(value.history) && value.history.length <= 5000
+    && value.history.every(isClosedPaperTrade));
 }
 
 function isAllowedOrigin(request) {

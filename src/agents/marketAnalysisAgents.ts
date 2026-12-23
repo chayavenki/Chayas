@@ -1,5 +1,7 @@
 import type { Candle, Quote } from "../market";
 import type { LiveTickModelSnapshot } from "../models/liveTickModels";
+import { technicalSnapshot } from "./technicalIndicators";
+import { analyzeSmartMoney } from "./smartMoneyConcepts";
 
 export type MarketBias = "bullish" | "bearish" | "neutral";
 
@@ -67,9 +69,10 @@ function trendAgent(context: MarketAgentContext): AgentFinding {
 }
 
 function structureAgent(context: MarketAgentContext): AgentFinding {
-  const candles = context.candles.slice(-20);
+  // Exclude the currently forming candle so a breakout can be confirmed against completed bars.
+  const candles = context.candles.slice(-21, -1);
   if (candles.length < 3) {
-    return finding(context, "structure", "Price structure", "Track recent support and resistance", "warming", "neutral", null, "Waiting for at least three provider candles.");
+    return finding(context, "structure", "Price structure", "Track recent support and resistance", "warming", "neutral", null, "Waiting for at least three completed provider candles.");
   }
   const support = Math.min(...candles.map((candle) => candle.low));
   const resistance = Math.max(...candles.map((candle) => candle.high));
@@ -156,6 +159,36 @@ function modelAgent(context: MarketAgentContext): AgentFinding {
   return finding(context, "model", "Model ensemble", "Compare online neural and logistic models", "ready", bias, Math.min(0.5, Math.abs(average - 0.5)), detail);
 }
 
+
+function technicalAgent(context: MarketAgentContext): AgentFinding {
+  const indicators = technicalSnapshot(context.candles);
+  const { ema9, ema21, rsi14, atr14, vwap, relativeVolume } = indicators;
+  if ([ema9, ema21, rsi14, atr14, vwap].some((value) => value === null)) {
+    return finding(context, "technical", "Technical indicators", "Confirm EMA, RSI, ATR and VWAP alignment", "warming", "neutral", null, "Waiting for at least 21 valid candles and usable volume.");
+  }
+  const bullish = ema9! > ema21! && context.price > vwap! && rsi14! >= 50 && rsi14! < 70;
+  const bearish = ema9! < ema21! && context.price < vwap! && rsi14! <= 50 && rsi14! > 30;
+  const bias = bullish ? "bullish" : bearish ? "bearish" : "neutral";
+  const detail = `EMA9 ${ema9!.toFixed(2)} / EMA21 ${ema21!.toFixed(2)}; RSI14 ${rsi14!.toFixed(1)}; VWAP ${vwap!.toFixed(2)}; ATR14 ${atr14!.toFixed(2)}; relative volume ${relativeVolume === null ? "unavailable" : relativeVolume.toFixed(2) + "×"}.`;
+  return finding(context, "technical", "Technical indicators", "Confirm EMA, RSI, ATR and VWAP alignment", "ready", bias, bias === "neutral" ? 0.2 : 0.65, detail);
+}
+
+
+function smartMoneyAgent(context: MarketAgentContext): AgentFinding {
+  const snapshot = analyzeSmartMoney(context.candles);
+  const details = snapshot.evidence.map((item) => `${item.label}: ${item.state.toUpperCase()} — ${item.detail}`).join(" | ");
+  return finding(
+    context,
+    "smart-money",
+    "Smart-money structure",
+    "Detect order blocks, liquidity sweeps, displacement, IFVG, IRL FVG, MSS and BOS",
+    snapshot.status === "ready" ? "ready" : "warming",
+    snapshot.bias,
+    snapshot.confidence,
+    `${snapshot.detail} ${details}`,
+  );
+}
+
 function dataQualityAgent(context: MarketAgentContext): AgentFinding {
   const ageMs = Date.now() - context.quote.receivedAt;
   const fresh = ageMs >= 0 && ageMs < 60_000;
@@ -174,6 +207,8 @@ const marketAgents: MarketAgent[] = [
   structureAgent,
   openInterestAgent,
   volumeAgent,
+  technicalAgent,
+  smartMoneyAgent,
   modelAgent,
   dataQualityAgent,
 ];
