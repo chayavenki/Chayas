@@ -9,6 +9,7 @@ import { gunzipSync } from "node:zlib";
 import protobuf from "protobufjs";
 import WebSocket, { WebSocketServer } from "ws";
 import { createMarketStreamManager } from "./marketStreams.js";
+import { alphaVantageDailyProvider } from "./alphaVantage.js";
 import { applicationDefault, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
@@ -1490,6 +1491,12 @@ async function serveApi(request, response, url) {
       if (parsed) quotes[instrumentKey] = parsed;
     }
     return sendJson(response, 200, { quotes, receivedAt: Date.now() });
+  }
+  if (url.pathname === "/api/public/daily-candles" && request.method === "GET") {
+    if (!hasAppAccess(request, response)) return;
+    const symbol = (url.searchParams.get("symbol") ?? "").trim().toUpperCase();
+    const result = await alphaVantageDailyProvider.getDailyCandles(symbol);
+    return sendJson(response, 200, result, { "Cache-Control": "private, max-age=300" });
   }
   if (url.pathname === "/api/candles" && request.method === "GET") {
     if (!hasAppAccess(request, response)) return;
