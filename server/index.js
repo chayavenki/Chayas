@@ -668,11 +668,12 @@ async function buildStockScreener(token) {
     .filter((row) => row.segment === "NSE_EQ" && row.instrument_type === "EQ")
     .map((row) => [row.instrument_key, row]));
   const optionRows = master.filter((row) => row.segment === "NSE_FO"
-    && ["OPTSTK", "OPTIDX"].includes(row.instrument_type)
+    && ["CE", "PE"].includes(row.instrument_type)
+    && row.underlying_type === "EQUITY"
     && row.underlying_key && equityByKey.has(row.underlying_key)
     && Number(row.expiry) > now);
   const underlyings = [...new Set(optionRows
-    .filter((row) => row.instrument_type === "OPTSTK")
+    .filter((row) => ["CE", "PE"].includes(row.instrument_type))
     .map((row) => row.underlying_key))];
   if (underlyings.length === 0) return { candidates: [], scanned: 0, source: "Upstox NSE cash quotes + stock option chains" };
   const quoteMap = new Map();
