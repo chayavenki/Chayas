@@ -39,6 +39,34 @@ export interface OptionAnalysis {
   blockedReasons: string[];
 }
 
+export interface OptionReadinessInput {
+  tradeGateAllowed: boolean;
+  analysisUpdatedAt: number | null;
+  underlyingQuoteReceivedAt: number | null;
+  chainUpdatedAt: number | null;
+  exchange: string;
+  loading: boolean;
+  hasError: boolean;
+  now?: number;
+}
+
+/** Fail-closed readiness gate for showing a derivatives research shortlist. */
+export function evaluateOptionReadiness(input: OptionReadinessInput): { allowed: boolean; reasons: string[] } {
+  const now = input.now ?? Date.now();
+  const reasons: string[] = [];
+  if (!Number.isFinite(now)) reasons.push("Current time is invalid.");
+  if (input.exchange === "MCX") reasons.push("MCX option Greeks are unavailable; delta and IV screening is disabled.");
+  if (!input.tradeGateAllowed) reasons.push("Full trade gate and 5m/15m/1h confirmation have not passed.");
+  const fresh = (timestamp: number | null, maxAgeMs: number) => timestamp !== null
+    && Number.isFinite(timestamp) && now - timestamp >= 0 && now - timestamp <= maxAgeMs;
+  if (!fresh(input.analysisUpdatedAt, 30_000)) reasons.push("Market-agent analysis is stale or unavailable.");
+  if (!fresh(input.underlyingQuoteReceivedAt, 60_000)) reasons.push("Underlying quote is stale or unavailable.");
+  if (!fresh(input.chainUpdatedAt, 20_000)) reasons.push("Option-chain snapshot is stale or unavailable.");
+  if (input.loading) reasons.push("Option-chain refresh is still in progress.");
+  if (input.hasError) reasons.push("Option-chain refresh failed.");
+  return { allowed: reasons.length === 0, reasons };
+}
+
 export const DEFAULT_OPTION_SCREEN: OptionScreenConfig = {
   minOpenInterest: 1_000,
   minVolume: 100,
