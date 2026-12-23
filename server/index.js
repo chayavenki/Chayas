@@ -889,6 +889,13 @@ async function serveApi(request, response, url) {
       return sendJson(response, 403, { error: "This account is no longer approved. Contact the administrator." });
     }
   }
+
+  if ([
+    "/api/auth/pin/status", "/api/auth/session", "/api/auth/register",
+    "/api/auth/register/email-verify", "/api/auth/token/request", "/api/auth/token/verify",
+  ].includes(url.pathname)) {
+    return sendJson(response, 410, { error: "The old OTP/PIN sign-in flow is disabled. Use Admin-approved access codes." });
+  }
   if (url.pathname === "/api/auth/pin/status" && request.method === "POST") {
     const notReady = appNotReadyReason();
     if (notReady) return sendJson(response, 503, { error: notReady });

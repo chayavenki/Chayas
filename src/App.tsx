@@ -1636,7 +1636,7 @@ function App() {
         <button type="button" role="tab" aria-selected={authMode==="admin"} className={authMode==="admin"?"active":""} onClick={()=>{setAuthMode("admin");setLoginError("");}}>Admin</button>
       </div>
       <h1>{authMode==="signup"?"Create your account":authMode==="admin"?"Admin login":"Welcome back"}</h1>
-      <p>{authMode==="signup"?"Register with your name, email and mobile number. Admin approval is required before you can sign in.":authMode==="admin"?"Use the registered Admin email and static Admin access code.":"Enter your registered mobile number and the access code shared by Admin."}</p>
+      <p>{authMode==="signup"?"Register with your name, email and mobile number. Admin approval is required; Admin may contact you to confirm your details.":authMode==="admin"?"Use the registered Admin email and static Admin access code.":"Enter your registered mobile number and the access code shared by Admin."}</p>
       {loginError&&<div className="auth-error" role="alert">{loginError}</div>}
       {authNotice&&<div className="auth-success" role="status">{authNotice}</div>}
       {authMode==="signup"?<form onSubmit={e=>void submitSimpleRegistration(e)}>
@@ -2000,7 +2000,7 @@ function AdminAccessPanel() {
   useEffect(()=>{void loadRegistrations();const timer=window.setInterval(()=>void loadRegistrations(),60000);return()=>window.clearInterval(timer);},[loadRegistrations]);
   async function act(uid:string,action:"approve"|"deny"|"reset-code"|"block",name:string){setBusyUid(uid);setError("");setIssuedCode(null);try{const r=await api<{code?:string}>("/api/admin/registrations",{method:"POST",body:JSON.stringify({uid,action})});if(r.code)setIssuedCode({name,code:r.code});await loadRegistrations();}catch(e){setError(e instanceof Error?e.message:"Could not update user.");}finally{setBusyUid("");}}
   return <section className="panel admin-panel">
-    <div className="panel-head"><div><h3>User access management</h3><span className="panel-subtitle">Approve users and manually share their generated access codes.</span></div><span className={registrations.length?"admin-alert":"tag-neutral"}>{registrations.length} PENDING</span></div>
+    <div className="panel-head"><div><h3>User access management</h3><span className="panel-subtitle">No OTP is collected. Confirm each applicant identity manually before approving and sharing a code.</span></div><span className={registrations.length?"admin-alert":"tag-neutral"}>{registrations.length} PENDING</span></div>
     {error&&<div className="auth-error" role="alert">{error}</div>}
     {issuedCode&&<div className="auth-success" role="status"><b>Share this code with {issuedCode.name}:</b> <strong>{issuedCode.code}</strong><button type="button" className="text-button" onClick={()=>{void navigator.clipboard?.writeText(issuedCode.code);}}>Copy code</button><small>Shown only once. Copy or share it now.</small></div>}
     {loading?<div className="empty-positions">Loading registrations…</div>:<>
