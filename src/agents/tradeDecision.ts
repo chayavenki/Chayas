@@ -7,7 +7,7 @@ export interface TradeGateResult {
   reasons: string[];
 }
 
-const REQUIRED_AGENTS = ["trend", "structure", "volume", "model", "data-quality"];
+const REQUIRED_AGENTS = ["trend", "structure", "volume", "technical", "model", "data-quality"];
 
 export function evaluateTradeGate(
   analysis: AgentAnalysis | null,
