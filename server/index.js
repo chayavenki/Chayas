@@ -1764,7 +1764,7 @@ function isClosedPaperTrade(value) {
     && Number.isFinite(value.exit) && value.exit >= 0
     && Number.isFinite(value.pnl)
     && Number.isSafeInteger(value.closedAt) && value.closedAt > 0
-    && ["manual", "stop", "target"].includes(value.reason);
+    && ["manual", "stop", "target", "day-reset"].includes(value.reason);
 }
 function isPaperTradingState(value) {
   return Boolean(value && typeof value === "object"
