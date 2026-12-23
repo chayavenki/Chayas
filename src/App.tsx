@@ -2014,6 +2014,20 @@ function OptionChainModal({
       <Stat label="HIGHEST CALL OI" value={strongestCallOi ? fmtPrice(strongestCallOi.strike) : "—"} />
       <Stat label="HIGHEST PUT OI" value={strongestPutOi ? fmtPrice(strongestPutOi.strike) : "—"} />
     </div>}
+    <section className="option-intelligence" aria-label="CE and PE research shortlist">
+      <div className="option-intelligence-head"><div><b>AI derivatives research</b><small>Uses current option-chain quotes and the latest market-agent consensus.</small></div><span className={optionAnalysis.status === "ready" ? "option-ready" : "option-blocked"}>{optionAnalysis.status === "ready" ? "FILTERS PASSED" : "NO SETUP"}</span></div>
+      {!analysisFresh && <p className="option-block-note">Waiting for fresh, ready market-agent consensus. No CE/PE shortlist is shown.</p>}
+      {analysisFresh && optionAnalysis.status === "blocked" && <p className="option-block-note">{optionAnalysis.blockedReasons.join(" ")}</p>}
+      {analysisFresh && optionAnalysis.status === "ready" && (optionAnalysis.call || optionAnalysis.put) && <div className="option-candidate-grid">
+        {[optionAnalysis.call, optionAnalysis.put].filter((item) => item !== null).map((item) => <div className="option-candidate" key={item!.instrumentKey}>
+          <b>{item!.side} · {fmtPrice(item!.strike)} · {item!.expiry}</b>
+          <span>Ask ₹{fmtPrice(item!.ask)} · Δ {item!.delta.toFixed(2)} · IV {item!.iv.toFixed(1)}%</span>
+          <span>OI {fmtCompact(item!.openInterest)} · Volume {fmtCompact(item!.volume)} · Spread {item!.spreadPercent.toFixed(2)}%</span>
+          <small>Screen score {item!.score.toFixed(1)}/100 · heuristic ranking, not a probability</small>
+        </div>)}
+      </div>}
+      <small className="option-intelligence-note">Research shortlist only. Filters use configurable liquidity, spread, delta, IV and expiry thresholds; they do not predict profit or place orders.</small>
+    </section>
     {loading ? <div className="chart-empty">Loading option-chain data from Upstox…</div> : <div className="chain-table"><div className="chain-row chain-labels"><span>CALL OI</span><span>CALL LTP / GREEKS</span><span>STRIKE</span><span>PUT LTP / GREEKS</span><span>PUT OI</span></div>{visibleRows.map((row) => <div className={`chain-row ${row.strike === atTheMoneyStrike ? "atm" : ""}`} key={`${row.expiry}-${row.strike}`}><span>{value(row.call?.oi ?? null, true)}</span><OptionLegCell leg={row.call} format={value} /><b>{fmtPrice(row.strike)}</b><OptionLegCell leg={row.put} format={value} /><span>{value(row.put?.oi ?? null, true)}</span></div>)}</div>}
     {!loading && !error && visibleRows.length === 0 && <div className="chart-empty">No provider strikes are available in this range. The selected underlying may not support this option-chain endpoint.</div>}
     <div className="modal-foot">Open-interest concentration can help identify observed positioning: the highest call-OI strike is a call-side concentration level and the highest put-OI strike is a put-side concentration level. OI alone does not establish direction or a trade recommendation. Stock option availability depends on the selected NSE/BSE underlying and Upstox permissions.</div>
