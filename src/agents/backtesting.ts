@@ -106,15 +106,12 @@ export function runEmaBacktest(
     return emptyResult("invalid-config", Number.isFinite(config.initialCapital) && config.initialCapital > 0 ? config.initialCapital : 0,
       ["Backtest configuration is invalid."]);
   }
-  const sortedCandles = [...new Map([...inputCandles]
-    .filter((c) => Number.isFinite(c.time) && [c.open,c.high,c.low,c.close].every(Number.isFinite)
-      && c.open > 0 && c.high > 0 && c.low > 0 && c.close > 0
-      && c.high >= Math.max(c.open,c.close) && c.low <= Math.min(c.open,c.close))
-    .sort((a,b) => a.time-b.time)
-    .map((candle) => [candle.time, candle] as const)).values()];
-  // Upstox can include the still-forming current interval; exclude the newest
-  // timestamp conservatively rather than risk trading on an unfinished candle.
-  const candles = sortedCandles.slice(0, -1);
+  const sortedCandles = normalizeCandles(inputCandles);
+  // Exclude the newest provider candle by default because it may still be forming.
+  const candles = options.excludeNewestCandle === false ? sortedCandles : sortedCandles.slice(0, -1);
+  const tradeStartIndex = Number.isInteger(options.tradeStartIndex) && (options.tradeStartIndex ?? 0) >= 0
+    ? options.tradeStartIndex ?? 0
+    : 0;
   if (candles.length < config.slowPeriod + 2) {
     return emptyResult("insufficient-data", config.initialCapital,
       [`At least ${config.slowPeriod + 2} valid candles are required.`]);
@@ -196,6 +193,11 @@ export function runEmaBacktest(
       previousSlow = slow;
       continue;
     }
+    if (index < tradeStartIndex) {
+      previousFast = fast;
+      previousSlow = slow;
+      continue;
+    }
     const next = candles[index + 1];
     if (!next) {
       // Close at the final bar close, with costs, so the report is fully realized.
@@ -237,5 +239,93 @@ export function runEmaBacktest(
     totalCosts,
     exposurePercent: candles.length > 1 ? exposureBars / (candles.length - 1) * 100 : 0,
     notes,
+  };
+}
+function normalizeCandles(inputCandles: readonly Candle[]): Candle[] {
+  return [...new Map([...inputCandles]
+    .filter((c) => Number.isFinite(c.time) && [c.open,c.high,c.low,c.close].every(Number.isFinite)
+      && c.open > 0 && c.high > 0 && c.low > 0 && c.close > 0
+      && c.high >= Math.max(c.open,c.close) && c.low <= Math.min(c.open,c.close))
+    .sort((a,b) => a.time-b.time)
+    .map((candle) => [candle.time, candle] as const)).values()];
+}
+
+export interface WalkForwardFold {
+  index: number;
+  trainingCandles: number;
+  testingCandles: number;
+  result: BacktestResult;
+}
+
+export interface WalkForwardResult {
+  status: "ready" | "insufficient-data" | "invalid-config";
+  folds: WalkForwardFold[];
+  totalTrades: number;
+  profitableFolds: number;
+  averageNetReturnPercent: number;
+  averageMaxDrawdownPercent: number;
+  notes: string[];
+}
+
+
+
+/**
+ * Expanding-window walk-forward evaluation. Each fold warms the EMA using only
+ * earlier training candles, then permits orders only from the test boundary.
+ * Folds use independent starting capital; aggregate figures are fold averages,
+ * not a compounded portfolio curve.
+ */
+export function runWalkForwardBacktest(
+  inputCandles: readonly Candle[],
+  config: BacktestConfig = DEFAULT_BACKTEST_CONFIG,
+  foldCount = 3,
+): WalkForwardResult {
+  if (!validConfig(config)) {
+    return { status: "invalid-config", folds: [], totalTrades: 0, profitableFolds: 0,
+      averageNetReturnPercent: 0, averageMaxDrawdownPercent: 0, notes: ["Backtest configuration is invalid."] };
+  }
+  if (!Number.isInteger(foldCount) || foldCount < 2 || foldCount > 10) {
+    return { status: "invalid-config", folds: [], totalTrades: 0, profitableFolds: 0,
+      averageNetReturnPercent: 0, averageMaxDrawdownPercent: 0, notes: ["Fold count must be an integer from 2 to 10."] };
+  }
+  // Remove the newest provider candle once, before making historical folds.
+  const candles = normalizeCandles(inputCandles).slice(0, -1);
+  const minimumTraining = config.slowPeriod + 2;
+  const testSize = Math.floor((candles.length - minimumTraining) / foldCount);
+  if (testSize < 2) {
+    return { status: "insufficient-data", folds: [], totalTrades: 0, profitableFolds: 0,
+      averageNetReturnPercent: 0, averageMaxDrawdownPercent: 0,
+      notes: [`Need at least ${minimumTraining + foldCount * 2 + 1} valid candles for ${foldCount} walk-forward folds.`] };
+  }
+  const folds: WalkForwardFold[] = [];
+  for (let index = 0; index < foldCount; index += 1) {
+    const trainEnd = minimumTraining + index * testSize;
+    const testEnd = index === foldCount - 1 ? candles.length : Math.min(candles.length, trainEnd + testSize);
+    const window = candles.slice(0, testEnd);
+    const result = runEmaBacktest(window, config, {
+      tradeStartIndex: trainEnd - 1,
+      excludeNewestCandle: false,
+    });
+    folds.push({
+      index: index + 1,
+      trainingCandles: trainEnd,
+      testingCandles: testEnd - trainEnd,
+      result,
+    });
+  }
+  const ready = folds.filter((fold) => fold.result.status === "ready");
+  return {
+    status: ready.length === folds.length ? "ready" : "insufficient-data",
+    folds,
+    totalTrades: ready.reduce((sum, fold) => sum + fold.result.trades.length, 0),
+    profitableFolds: ready.filter((fold) => fold.result.netReturnPercent > 0).length,
+    averageNetReturnPercent: ready.length ? ready.reduce((sum, fold) => sum + fold.result.netReturnPercent, 0) / ready.length : 0,
+    averageMaxDrawdownPercent: ready.length ? ready.reduce((sum, fold) => sum + fold.result.maxDrawdownPercent, 0) / ready.length : 0,
+    notes: [
+      "Expanding training windows warm up indicators; trades are allowed only from each out-of-sample test boundary.",
+      "Each fold starts with independent capital. Average fold return is not a compounded portfolio return.",
+      "EMA periods and cost assumptions are fixed before evaluation; this does not tune or optimize parameters.",
+      "The newest provider candle is excluded once before folds are created.",
+    ],
   };
 }
