@@ -1569,15 +1569,25 @@ async function serveApi(request, response, url) {
     const master = await fetchInstrumentMaster();
     const mcxUnderlying = master.some((item) => item.instrument_key === instrumentKey
       && item.segment === "MCX_FO" && item.instrument_type === "FUT");
-    const optionSegments = mcxUnderlying ? ["MCX_FO"] : ["NSE_FO", "BSE_FO"];
-    const optionRows = master.filter((item) => item.underlying_key === instrumentKey
-      && optionSegments.includes(item.segment)
-      && ["CE", "PE"].includes(item.instrument_type)
-      && Number(item.expiry) > Date.now()
-      && item.instrument_key
-      && Number.isFinite(Number(item.strike_price))
-      && Number(item.strike_price) > 0);
-    const expiries = [...new Set(optionRows.map((item) => new Date(Number(item.expiry)).toISOString().slice(0, 10)))].sort();
+    const mcxContracts = mcxUnderlying
+      ? (await upstoxJson(`/v2/option/contract?${new URLSearchParams({ instrument_key: instrumentKey })}`, token)).data ?? []
+      : [];
+    const optionRows = mcxUnderlying
+      ? mcxContracts.filter((item) => ["CE", "PE"].includes(item.instrument_type)
+        && item.instrument_key && Number.isFinite(Number(item.strike_price))
+        && Number(item.strike_price) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(String(item.expiry))
+        && Date.parse(`${item.expiry}T00:00:00Z`) > Date.now())
+      : master.filter((item) => item.underlying_key === instrumentKey
+        && ["NSE_FO", "BSE_FO"].includes(item.segment)
+        && ["CE", "PE"].includes(item.instrument_type)
+        && Number(item.expiry) > Date.now()
+        && item.instrument_key
+        && Number.isFinite(Number(item.strike_price))
+        && Number(item.strike_price) > 0);
+    const optionExpiry = (item) => mcxUnderlying
+      ? String(item.expiry).slice(0, 10)
+      : new Date(Number(item.expiry)).toISOString().slice(0, 10);
+    const expiries = [...new Set(optionRows.map(optionExpiry))].sort();
     if (expiries.length === 0) {
       return sendJson(response, 404, { error: mcxUnderlying
         ? "No MCX option contracts for this commodity were found in the current Upstox instrument master."
@@ -1588,7 +1598,7 @@ async function serveApi(request, response, url) {
     if (!expiries.includes(expiry)) return sendJson(response, 400, { error: "Expiry date is not available for this underlying in the current Upstox instrument master." });
 
     if (mcxUnderlying) {
-      const contracts = optionRows.filter((item) => new Date(Number(item.expiry)).toISOString().slice(0, 10) === expiry);
+      const contracts = optionRows.filter((item) => optionExpiry(item) === expiry);
       const strikes = new Map();
       for (let offset = 0; offset < contracts.length; offset += 100) {
         const batch = contracts.slice(offset, offset + 100);
