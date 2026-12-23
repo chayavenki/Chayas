@@ -14,6 +14,7 @@ export interface BacktestConfig {
 
 export interface BacktestTrade {
   side: "LONG" | "SHORT";
+  quantity: number;
   entryTime: number;
   exitTime: number;
   entryPrice: number;
@@ -105,11 +106,15 @@ export function runEmaBacktest(
     return emptyResult("invalid-config", Number.isFinite(config.initialCapital) && config.initialCapital > 0 ? config.initialCapital : 0,
       ["Backtest configuration is invalid."]);
   }
-  const candles = [...inputCandles]
+  const sortedCandles = [...new Map([...inputCandles]
     .filter((c) => Number.isFinite(c.time) && [c.open,c.high,c.low,c.close].every(Number.isFinite)
       && c.open > 0 && c.high > 0 && c.low > 0 && c.close > 0
       && c.high >= Math.max(c.open,c.close) && c.low <= Math.min(c.open,c.close))
-    .sort((a,b) => a.time-b.time);
+    .sort((a,b) => a.time-b.time)
+    .map((candle) => [candle.time, candle] as const)).values()];
+  // Upstox can include the still-forming current interval; exclude the newest
+  // timestamp conservatively rather than risk trading on an unfinished candle.
+  const candles = sortedCandles.slice(0, -1);
   if (candles.length < config.slowPeriod + 2) {
     return emptyResult("insufficient-data", config.initialCapital,
       [`At least ${config.slowPeriod + 2} valid candles are required.`]);
@@ -140,7 +145,7 @@ export function runEmaBacktest(
     const netPnl = grossPnl - costs;
     capital += netPnl;
     trades.push({
-      side: position.side, entryTime: position.entryTime, exitTime: bar.time,
+      side: position.side, quantity: position.quantity, entryTime: position.entryTime, exitTime: bar.time,
       entryPrice: position.entryPrice, exitPrice, grossPnl, fees, slippage, costs, netPnl,
       returnPercent: position.entryNotional > 0 ? netPnl / position.entryNotional * 100 : 0,
     });
@@ -152,7 +157,8 @@ export function runEmaBacktest(
     const rawPrice = bar.open;
     const entryPrice = side === "LONG" ? rawPrice * (1 + slippageRate) : rawPrice * (1 - slippageRate);
     const perLotNotional = entryPrice * config.quantityStep;
-    const lots = Math.floor(budget / perLotNotional);
+    const perLotRequired = perLotNotional * (1 + feeRate);
+    const lots = Math.floor(budget / perLotRequired);
     if (lots < 1) return;
     const quantity = lots * config.quantityStep;
     const entryNotional = quantity * entryPrice;
@@ -216,7 +222,7 @@ export function runEmaBacktest(
   const totalCosts = trades.reduce((sum, trade) => sum + trade.costs, 0);
   const notes = [
     "Historical simulation only; results do not predict future performance.",
-    "Signals use completed candle closes and next-candle open fills to reduce look-ahead bias.",
+    "Signals use completed candle closes and next-candle open fills; the newest provider candle is excluded as potentially incomplete.",
     "Fees and slippage are separately estimated and both deducted; taxes, exchange charges, market impact, funding and partial fills are excluded.",
     "One unleveraged position is modeled in whole quantityStep units; margin, taxes and expiry settlement are not modeled.",
     "EMA crossover is a baseline research strategy, not a recommended trading system.",
