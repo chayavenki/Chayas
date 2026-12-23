@@ -9,6 +9,7 @@ export interface BacktestConfig {
   slippageBpsPerSide: number;
   initialCapital: number;
   positionFraction: number;
+  quantityStep: number;
 }
 
 export interface BacktestTrade {
@@ -18,6 +19,8 @@ export interface BacktestTrade {
   entryPrice: number;
   exitPrice: number;
   grossPnl: number;
+  fees: number;
+  slippage: number;
   costs: number;
   netPnl: number;
   returnPercent: number;
@@ -47,6 +50,7 @@ export const DEFAULT_BACKTEST_CONFIG: BacktestConfig = {
   slippageBpsPerSide: 5,
   initialCapital: 100_000,
   positionFraction: 1,
+  quantityStep: 1,
 };
 
 interface OpenPosition {
@@ -56,6 +60,8 @@ interface OpenPosition {
   quantity: number;
   entryCost: number;
   entryNotional: number;
+  entryReferencePrice: number;
+  entrySlippage: number;
 }
 
 function validConfig(config: BacktestConfig): boolean {
@@ -72,7 +78,9 @@ function validConfig(config: BacktestConfig): boolean {
     && config.initialCapital > 0
     && Number.isFinite(config.positionFraction)
     && config.positionFraction > 0
-    && config.positionFraction <= 1;
+    && config.positionFraction <= 1
+    && Number.isInteger(config.quantityStep)
+    && config.quantityStep > 0;
 }
 
 function emptyResult(status: BacktestResult["status"], capital: number, notes: string[]): BacktestResult {
@@ -121,16 +129,19 @@ export function runEmaBacktest(
     if (!position) return;
     const exitPrice = position.side === "LONG" ? rawPrice * (1 - slippageRate) : rawPrice * (1 + slippageRate);
     const exitNotional = position.quantity * exitPrice;
-    const exitCost = exitNotional * feeRate;
+    const exitFee = exitNotional * feeRate;
+    const exitSlippage = position.quantity * Math.abs(exitPrice - rawPrice);
     const grossPnl = position.side === "LONG"
-      ? position.quantity * (exitPrice - position.entryPrice)
-      : position.quantity * (position.entryPrice - exitPrice);
-    const costs = position.entryCost + exitCost;
-    const netPnl = grossPnl - position.entryCost - exitCost;
+      ? position.quantity * (rawPrice - position.entryReferencePrice)
+      : position.quantity * (position.entryReferencePrice - rawPrice);
+    const fees = position.entryCost + exitFee;
+    const slippage = position.entrySlippage + exitSlippage;
+    const costs = fees + slippage;
+    const netPnl = grossPnl - costs;
     capital += netPnl;
     trades.push({
       side: position.side, entryTime: position.entryTime, exitTime: bar.time,
-      entryPrice: position.entryPrice, exitPrice, grossPnl, costs, netPnl,
+      entryPrice: position.entryPrice, exitPrice, grossPnl, fees, slippage, costs, netPnl,
       returnPercent: position.entryNotional > 0 ? netPnl / position.entryNotional * 100 : 0,
     });
     position = null;
@@ -140,10 +151,17 @@ export function runEmaBacktest(
     const budget = capital * config.positionFraction;
     const rawPrice = bar.open;
     const entryPrice = side === "LONG" ? rawPrice * (1 + slippageRate) : rawPrice * (1 - slippageRate);
-    const quantity = budget / entryPrice;
+    const perLotNotional = entryPrice * config.quantityStep;
+    const lots = Math.floor(budget / perLotNotional);
+    if (lots < 1) return;
+    const quantity = lots * config.quantityStep;
     const entryNotional = quantity * entryPrice;
     const entryCost = entryNotional * feeRate;
-    position = { side, entryTime: bar.time, entryPrice, quantity, entryCost, entryNotional };
+    const entrySlippage = quantity * Math.abs(entryPrice - rawPrice);
+    position = {
+      side, entryTime: bar.time, entryPrice, quantity, entryCost, entryNotional,
+      entryReferencePrice: rawPrice, entrySlippage,
+    };
   };
 
   let previousFast: number | null = null;
@@ -159,9 +177,10 @@ export function runEmaBacktest(
     equity = capital;
     if (position) {
       const unrealized = position.side === "LONG"
-        ? position.quantity * (candles[index].close - position.entryPrice)
-        : position.quantity * (position.entryPrice - candles[index].close);
-      equity += unrealized - position.entryCost - position.quantity * candles[index].close * feeRate;
+        ? position.quantity * (candles[index].close - position.entryReferencePrice)
+        : position.quantity * (position.entryReferencePrice - candles[index].close);
+      const estimatedExitSlippage = position.quantity * candles[index].close * slippageRate;
+      equity += unrealized - position.entryCost - position.entrySlippage - position.quantity * candles[index].close * feeRate - estimatedExitSlippage;
     }
     peak = Math.max(peak, equity);
     if (peak > 0) maxDrawdown = Math.max(maxDrawdown, (peak - equity) / peak * 100);
@@ -198,8 +217,8 @@ export function runEmaBacktest(
   const notes = [
     "Historical simulation only; results do not predict future performance.",
     "Signals use completed candle closes and next-candle open fills to reduce look-ahead bias.",
-    "Fees and slippage are configurable estimates; taxes, exchange charges, market impact, funding and partial fills are excluded.",
-    "One unleveraged position is modeled; no options Greeks, expiry, margin or contract lot sizing are modeled.",
+    "Fees and slippage are separately estimated and both deducted; taxes, exchange charges, market impact, funding and partial fills are excluded.",
+    "One unleveraged position is modeled in whole quantityStep units; margin, taxes and expiry settlement are not modeled.",
     "EMA crossover is a baseline research strategy, not a recommended trading system.",
   ];
   return {
