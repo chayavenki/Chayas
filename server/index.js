@@ -880,6 +880,15 @@ async function serveApi(request, response, url) {
     setCookie(response,appCookie,appSessionValue(user.uid,expiresAt,{email:ADMIN_EMAIL,displayName:user.displayName??"Administrator",role:"admin",phoneNumber:user.phoneNumber??null,pinConfigured:true}),maxAge);
     loginAttempts.delete(clientIp(request));return sendJson(response,200,{authenticated:true,uid:user.uid});
   }
+
+  const activeSession = getAppSession(request);
+  if (activeSession?.role === "user" && url.pathname !== "/api/logout") {
+    const activeUser = await accessRef(activeSession.uid).get();
+    if (!activeUser.exists || activeUser.get("status") !== "approved") {
+      clearCookie(response, appCookie);
+      return sendJson(response, 403, { error: "This account is no longer approved. Contact the administrator." });
+    }
+  }
   if (url.pathname === "/api/auth/pin/status" && request.method === "POST") {
     const notReady = appNotReadyReason();
     if (notReady) return sendJson(response, 503, { error: notReady });

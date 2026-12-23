@@ -1984,46 +1984,6 @@ function PriceChart({ candles, timeframe, smartMoney }: { candles: Candle[]; tim
   </svg></div>;
 }
 
-function PinSetupPanel({ configured, isAdmin, onSaved }: { configured: boolean; isAdmin: boolean; onSaved: () => void }) {
-  const [pin, setPin] = useState("");
-  const [confirmation, setConfirmation] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
-
-  async function savePin(event: React.FormEvent) {
-    event.preventDefault();
-    if (!/^\d{6}$/.test(pin) || pin !== confirmation) {
-      setError("Enter the same 6-digit PIN in both fields.");
-      return;
-    }
-    setBusy(true);
-    setError("");
-    try {
-      await api("/api/auth/pin", { method: "POST", body: JSON.stringify({ pin }) });
-      setSaved(true);
-      setPin("");
-      setConfirmation("");
-      onSaved();
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Could not save your PIN.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <section className="panel security-panel">
-    <div className="panel-head"><div><h3>{isAdmin ? "Admin access code" : "Sign-in PIN"}</h3><span className="panel-subtitle">A 6-digit {isAdmin ? "Admin access code" : "PIN"} is required after every Google or 4-digit token sign-in.</span></div><span className={configured ? "paper-pill" : "tag-neutral"}>{configured ? "SET" : "NOT SET"}</span></div>
-    <form className="pin-form" onSubmit={(event) => void savePin(event)}>
-      <label>{isAdmin ? "New Admin access code" : "New PIN"}<input type="password" inputMode="numeric" autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
-      <label>{isAdmin ? "Confirm Admin access code" : "Confirm PIN"}<input type="password" inputMode="numeric" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
-      <button className="secondary-button" type="submit" disabled={busy}>{busy ? "Saving…" : configured ? isAdmin ? "Change Admin code" : "Change PIN" : isAdmin ? "Set Admin code" : "Set PIN"}</button>
-    </form>
-    {error && <div className="auth-error" role="alert">{error}</div>}
-    {saved && <small className="auth-footnote">PIN saved. It will be required after each Google or 4-digit token sign-in until you change it.</small>}
-  </section>;
-}
-
 type PendingRegistration = {
   uid: string;
   name: string;
