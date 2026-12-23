@@ -241,7 +241,29 @@ async function getApprovedAccess(decoded) {
       role: "admin",
       updatedAtMs: Date.now(),
     }, { merge: true });
-    const record = { ...current, role: "admin", status: "approved", phoneNumber: phoneNumber ?? current.phoneNumber };
+    let record = { ...current, role: "admin", status: "approved", phoneNumber: phoneNumber ?? current.phoneNumber };
+    if (!hasConfiguredPin(record)) {
+      const initialAdminCode = process.env.ADMIN_LOGIN_CODE;
+      if (!/^\d{6}$/.test(initialAdminCode ?? "")) {
+        throw authFailure(503, "Admin sign-in is not configured. Set the ADMIN_LOGIN_CODE secret in Cloud Run.");
+      }
+      const salt = randomBytes(16).toString("base64url");
+      const hash = await pinDigest(initialAdminCode, salt);
+      await firestore().runTransaction(async (transaction) => {
+        const latest = await transaction.get(ref);
+        const latestRecord = latest.exists ? latest.data() : {};
+        if (!hasConfiguredPin(latestRecord)) {
+          transaction.set(ref, {
+            pinSalt: salt,
+            pinHash: hash,
+            pinSetDay: indiaDateKey(),
+            updatedAtMs: Date.now(),
+          }, { merge: true });
+        }
+      });
+      const refreshed = await ref.get();
+      record = { ...(refreshed.exists ? refreshed.data() : {}), role: "admin", status: "approved" };
+    }
     return {
       record,
       role: "admin",
@@ -824,7 +846,7 @@ async function serveApi(request, response, url) {
       throw error;
     }
     const access = await getApprovedAccess(decoded);
-    return sendJson(response, 200, { pinConfigured: access.pinConfigured });
+    return sendJson(response, 200, { pinConfigured: access.pinConfigured, isAdmin: access.role === "admin" });
   }
   if (url.pathname === "/api/auth/session" && request.method === "POST") {
     const notReady = appNotReadyReason();

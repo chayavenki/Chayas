@@ -203,6 +203,7 @@ function App() {
   const [pinValue, setPinValue] = useState("");
   const [pinConfirmation, setPinConfirmation] = useState("");
   const [pinSetupRequired, setPinSetupRequired] = useState(false);
+  const [isAdminPin, setIsAdminPin] = useState(false);
   const [verificationCode, setVerificationCode] = useState("");
   const [phoneConfirmation, setPhoneConfirmation] = useState<ConfirmationResult | null>(null);
   const [pageError, setPageError] = useState("");
@@ -561,12 +562,13 @@ function App() {
           pinAuthUidRef.current = user.uid;
           const idToken = await user.getIdToken();
           pinAuthIdTokenRef.current = idToken;
-          const result = await api<{ pinConfigured: boolean }>("/api/auth/pin/status", {
+          const result = await api<{ pinConfigured: boolean; isAdmin?: boolean }>("/api/auth/pin/status", {
             method: "POST",
             body: JSON.stringify({ idToken }),
           });
           setAuthMode("signin");
           setAuthStage("pin");
+          setIsAdminPin(result.isAdmin === true);
           setPinSetupRequired(!result.pinConfigured);
           setPinValue("");
           setPinConfirmation("");
@@ -1602,7 +1604,7 @@ function App() {
             <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => { setAuthMode("signup"); setAuthStage("token"); setLoginError(""); }}>Register</button>
           </div>}
           <h1>{pinStage
-            ? pinSetupRequired ? "Set your PIN" : "Verify your PIN"
+            ? isAdminPin ? "Admin access code" : pinSetupRequired ? "Set your PIN" : "Verify your PIN"
             : tokenRequestStage ? "Request a login token"
               : emailVerificationPending ? "Verify your email"
                 : phoneConfirmation ? "Verify your phone"
@@ -1612,9 +1614,11 @@ function App() {
             : phoneConfirmation
               ? `Enter the SMS verification code sent to ${phoneNumber}.`
               : pinStage
-                ? pinSetupRequired
-                  ? "Your Google or token sign-in is verified. Set a 6-digit PIN to finish signing in."
-                  : "Your Google or token sign-in is verified. Enter your 6-digit PIN to continue."
+                ? isAdminPin
+                  ? "Your administrator sign-in is verified. Enter your 6-digit Admin access code to continue."
+                  : pinSetupRequired
+                    ? "Your Google or token sign-in is verified. Set a 6-digit PIN to finish signing in."
+                    : "Your Google or token sign-in is verified. Enter your 6-digit PIN to continue."
                 : tokenRequestStage
                   ? "Enter your mobile number and we will send a 4-digit login token."
                   : authMode === "signup"
@@ -1626,7 +1630,7 @@ function App() {
           {pinStage ? (
             <>
               <form onSubmit={(event) => void completePinAuthentication(event)}>
-                <label>{pinSetupRequired ? "Create 6-digit PIN" : "6-digit PIN"}
+                <label>{isAdminPin ? "Admin access code" : pinSetupRequired ? "Create 6-digit PIN" : "6-digit PIN"}
                   <input type="password" inputMode="numeric" autoComplete={pinSetupRequired ? "new-password" : "current-password"} value={pinValue} onChange={(event) => setPinValue(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
                 </label>
                 {pinSetupRequired && <label>Confirm PIN
@@ -2022,7 +2026,7 @@ function PriceChart({ candles, timeframe, smartMoney }: { candles: Candle[]; tim
   </svg></div>;
 }
 
-function PinSetupPanel({ configured, onSaved }: { configured: boolean; onSaved: () => void }) {
+function PinSetupPanel({ configured, isAdmin, onSaved }: { configured: boolean; isAdmin: boolean; onSaved: () => void }) {
   const [pin, setPin] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2051,11 +2055,11 @@ function PinSetupPanel({ configured, onSaved }: { configured: boolean; onSaved: 
   }
 
   return <section className="panel security-panel">
-    <div className="panel-head"><div><h3>Sign-in PIN</h3><span className="panel-subtitle">A 6-digit PIN is required after every Google or 4-digit token sign-in.</span></div><span className={configured ? "paper-pill" : "tag-neutral"}>{configured ? "SET" : "NOT SET"}</span></div>
+    <div className="panel-head"><div><h3>{isAdmin ? "Admin access code" : "Sign-in PIN"}</h3><span className="panel-subtitle">A 6-digit {isAdmin ? "Admin access code" : "PIN"} is required after every Google or 4-digit token sign-in.</span></div><span className={configured ? "paper-pill" : "tag-neutral"}>{configured ? "SET" : "NOT SET"}</span></div>
     <form className="pin-form" onSubmit={(event) => void savePin(event)}>
       <label>New PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
       <label>Confirm PIN<input type="password" inputMode="numeric" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} minLength={6} maxLength={6} required /></label>
-      <button className="secondary-button" type="submit" disabled={busy}>{busy ? "Saving…" : configured ? "Change PIN" : "Set PIN"}</button>
+      <button className="secondary-button" type="submit" disabled={busy}>{busy ? "Saving…" : configured ? isAdmin ? "Change Admin code" : "Change PIN" : isAdmin ? "Set Admin code" : "Set PIN"}</button>
     </form>
     {error && <div className="auth-error" role="alert">{error}</div>}
     {saved && <small className="auth-footnote">PIN saved. It will be required after each Google or 4-digit token sign-in until you change it.</small>}
@@ -2152,7 +2156,7 @@ function HomePage({
       </div>
       <div className="panel account-panel"><div className="panel-head"><div><h3>Paper account</h3><span className="panel-subtitle">Local browser simulation · no broker orders</span></div><span className="paper-pill"><i /> PAPER</span></div><div className="balance-block"><span>AVAILABLE BALANCE</span><b>Not provided</b><small>Upstox profile API does not provide buying power or account balance.</small></div><div className="home-stat-row"><span>Open positions <b>{positions.length}</b></span><span>Today’s realized loss <b className="muted">Not tracked persistently</b></span></div></div>
     </section>
-    <PinSetupPanel configured={status.user?.pinConfigured === true} onSaved={onRefreshStatus} />
+    <PinSetupPanel configured={status.user?.pinConfigured === true} isAdmin={status.user?.role === "admin"} onSaved={onRefreshStatus} />
     {status.user?.role === "admin" && <AdminAccessPanel />}
     <section className="panel home-market"><div className="panel-head"><div><h3>Market watch</h3><span className="panel-subtitle">Index instrument master · quote shown only when fetched</span></div><button className="text-button" onClick={() => onNavigate("equity")}>Open market workspace →</button></div><div className="home-market-grid">{instruments.map((item) => {const quote = quotes[item.instrumentKey]; return <div className="home-market-card" key={item.instrumentKey}><span>{item.symbol}</span><b>{quote ? `₹${fmtPrice(quote.lastPrice)}` : "—"}</b><small>{quote ? formatTime(quote.lastTradeTime ?? quote.receivedAt) + " IST" : "No quote loaded"}</small></div>;})}</div>{instruments.length === 0 && <div className="empty-positions">Connect Upstox to load the official index instrument master.</div>}</section>
     <section className="panel onboarding-panel"><div className="onboarding-icon">ⓘ</div><div><h3>Execution is disabled</h3><p>This build supports official Upstox market data and paper-only position simulation. It does not submit live orders, make win-rate claims, or provide guaranteed targets. Verify exchange and broker requirements before using any automated trading system.</p></div></section>

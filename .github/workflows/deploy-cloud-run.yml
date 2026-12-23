@@ -44,7 +44,7 @@ jobs:
             --port 8080 \
             --service-account "${{ secrets.GCP_RUNTIME_SERVICE_ACCOUNT }}" \
             --set-env-vars "NODE_ENV=production,FIREBASE_PROJECT_ID=${{ vars.FIREBASE_PROJECT_ID }},FIREBASE_API_KEY=${{ vars.FIREBASE_API_KEY }},FIREBASE_AUTH_DOMAIN=${{ vars.FIREBASE_AUTH_DOMAIN }},FIREBASE_APP_ID=${{ vars.FIREBASE_APP_ID }},FIREBASE_SERVICE_ACCOUNT_ID=${{ secrets.GCP_RUNTIME_SERVICE_ACCOUNT }},RESEND_FROM_EMAIL=${{ vars.RESEND_FROM_EMAIL }}" \
-            --set-secrets "APP_SESSION_SECRET=pulseoptimus-prime-session-secret:latest,DAILY_TOKEN_JOB_SECRET=pulseoptimus-daily-token-job-secret:latest"
+            --set-secrets "APP_SESSION_SECRET=pulseoptimus-prime-session-secret:latest,DAILY_TOKEN_JOB_SECRET=pulseoptimus-daily-token-job-secret:latest,ADMIN_LOGIN_CODE=chayas-admin-login-code:latest"
 
       - name: Show deployed service URL
         run: |
