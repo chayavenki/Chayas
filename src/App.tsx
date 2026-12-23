@@ -218,6 +218,7 @@ function App() {
   const [showBacktest, setShowBacktest] = useState(false);
   const [showOptionBacktest, setShowOptionBacktest] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
+  const [sunlightMode, setSunlightMode] = useState(false);
   const [chainExpiry, setChainExpiry] = useState("");
   const [chainExpiries, setChainExpiries] = useState<string[]>([]);
   const [chainRows, setChainRows] = useState<OptionStrike[]>([]);
@@ -1557,7 +1558,8 @@ function App() {
   const canOpenOptions = currentGroup !== "commodity";
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${sunlightMode ? "sunlight-mode" : ""}`}>
+
       <aside className="sidebar">
         <div className="brand"><div className="brand-mark">C</div><div><strong>Chayas</strong><small>INDIA MARKETS · AI ANALYSIS</small></div></div>
         <div className="side-label">WORKSPACE</div>
@@ -1567,15 +1569,6 @@ function App() {
           <NavButton active={page === "stocks"} icon="▤" label="Stocks" onClick={() => choosePage("stocks")} />
           <NavButton active={page === "commodity"} icon="◇" label="Commodity" onClick={() => choosePage("commodity")} />
         </nav>
-        <div className="side-market-title"><span>INDEX WATCH</span></div>
-        <div className="watchlist">
-          {groupInstruments.equity.map((item) => (
-            <button className={`watch-item ${selectedKey === item.instrumentKey ? "selected" : ""}`} key={item.instrumentKey} onClick={() => { setSelectedKey(item.instrumentKey); setPage("equity"); }}>
-              <span><b>{item.symbol}</b><small>{item.name}</small></span>
-            </button>
-          ))}
-          {groupInstruments.equity.length === 0 && <small className="watch-empty">{status.upstoxConnected ? "Loading instruments…" : "Connect Upstox to view instruments."}</small>}
-        </div>
         <div className="sidebar-spacer" />
         <div className="account-mini">
           <div className="avatar">{(status.profile?.user_name ?? status.user?.displayName ?? status.user?.email ?? "A").slice(0, 1).toUpperCase()}</div><div><b>{status.profile?.user_name ?? status.user?.displayName ?? status.user?.email ?? "Account"}</b><small>{status.upstoxConnected ? "Upstox connected" : "Upstox disconnected"}</small></div><span className={`status-dot ${status.upstoxConnected ? "online" : ""}`} />
@@ -1588,6 +1581,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{currentPageTitle}</strong></div>
           <div className="top-actions">
+            <button className="sunlight-toggle" type="button" aria-pressed={sunlightMode} onClick={() => setSunlightMode((current) => !current)}>{sunlightMode ? "Standard view" : "Sunlight view"}</button>
             <span className={`feed-pill ${feedStatus === "connected" ? "feed-live" : ""}`}><i /> {liveBadge}</span>
             <span className="market-time">{new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date())} IST</span>
             <button className="connect-button" onClick={() => setShowConnect(true)}>{status.upstoxConnected ? "Account details" : "Connect Upstox"} <span>↗</span></button>
