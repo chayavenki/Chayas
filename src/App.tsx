@@ -58,6 +58,7 @@ type ScreenerCandidate = {
   instrumentKey: string; symbol: string; name: string; lastPrice: number | null;
   changePercent: number | null; volume: number | null; expiry: string | null;
   callOi: number | null; putOi: number | null; totalOi: number; pcr: number | null;
+  oiStrengthScore: number; dailyMoveScore: number | null; combinedScore: number;
   maxCallOiStrike: number | null; maxPutOiStrike: number | null;
 };
 type ClosedPaperTrade = Position & {
@@ -1728,20 +1729,20 @@ function App() {
 
             {page === "stocks" && <section className="panel bottom-panel">
               <div className="panel-head">
-                <div><h3>NSE F&amp;O stock scan</h3><span className="panel-subtitle">Ranks NSE F&amp;O stocks by combined call + put open interest from the nearest listed expiry.</span></div>
+                <div><h3>NSE F&amp;O stock scan</h3><span className="panel-subtitle">Ranks eligible NSE F&amp;O stocks using 70% combined nearest-expiry CE + PE OI strength and 30% absolute daily price movement.</span></div>
                 <button className="secondary-button" disabled={!status.upstoxConnected || screenerLoading} onClick={() => void runStockScreener()}>{screenerLoading ? "Scanning…" : "Run market scan"}</button>
               </div>
-              <p className="microcopy">Top 10 are ranked by combined CE + PE open interest (nearest expiry). OI and PCR describe positioning; they are not directional proof.</p>
+              <p className="microcopy">Composite score: 70% OI strength + 30% absolute daily % move. Rising and falling stocks both count as movers; the signed daily change is shown separately. OI/PCR are positioning context, not directional proof.</p>
               {screenerError && <div className="auth-error" role="alert">{screenerError}</div>}
               {screenerCandidates.length > 0 && <>
-                <div className="panel-subtitle">Scanned {screenerScanned} eligible NSE F&amp;O stocks · nearest expiry · ranked by total OI{marketDataUpdatedAt ? ` · ${formatTime(marketDataUpdatedAt)} IST` : ""}</div>
+                <div className="panel-subtitle">Scanned {screenerScanned} eligible NSE F&amp;O stocks · nearest expiry · ranked by 70% OI / 30% daily move{marketDataUpdatedAt ? ` · ${formatTime(marketDataUpdatedAt)} IST` : ""}</div>
                 <div className="position-list">{screenerCandidates.map((item) => <button className="position-row" key={item.instrumentKey} onClick={() => { setSelectedKey(item.instrumentKey); setSearch(item.symbol); }} type="button">
                   <b>{item.symbol}</b><span>{item.name}</span>
                   <span className={item.changePercent !== null && item.changePercent >= 0 ? "positive" : "negative"}>{item.changePercent === null ? "—" : `${item.changePercent >= 0 ? "+" : ""}${item.changePercent.toFixed(2)}%`}</span>
                   <span>Vol {item.volume === null ? "—" : fmtCompact(item.volume)}</span>
                   <span>PCR {item.pcr === null ? "—" : item.pcr.toFixed(2)}</span>
                   <span>Call OI {item.callOi === null ? "—" : fmtCompact(item.callOi)}</span><span>Total OI {fmtCompact(item.totalOi)}</span>
-                  <span>Put OI {item.putOi === null ? "—" : fmtCompact(item.putOi)}</span>
+                  <span>Put OI {item.putOi === null ? "—" : fmtCompact(item.putOi)}</span><span>Rank score {item.combinedScore.toFixed(1)} · OI {item.oiStrengthScore} / Move {item.dailyMoveScore ?? "n/a"}</span>
                   <span>Max CE/PE {item.maxCallOiStrike ?? "—"} / {item.maxPutOiStrike ?? "—"}</span>
                 </button>)}</div>
               </>}
