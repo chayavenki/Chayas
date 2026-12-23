@@ -35,6 +35,7 @@ import {
 } from "./agents/marketAnalysisAgents";
 import { evaluateTradeGate } from "./agents/tradeDecision";
 import { analyzeOptionChain } from "./agents/derivativesIntelligence";
+import { evaluateMultiTimeframeConfirmation } from "./agents/multiTimeframeConfirmation";
 
 type Page = "home" | "equity" | "stocks" | "commodity";
 type FeedStatus = "disconnected" | "connecting" | "connected" | "error";
@@ -256,6 +257,7 @@ function App() {
   const pinAuthIdTokenRef = useRef("");
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const [agentAnalysis, setAgentAnalysis] = useState<AgentAnalysis | null>(null);
+  const [multiTimeframeCandles, setMultiTimeframeCandles] = useState<Partial<Record<Timeframe, Candle[]>>>({});
   const timeframeRef = useRef(timeframe);
   const previousAutoTickRef = useRef<{ instrumentKey: string; price: number } | null>(null);
   indexQuoteRef.current = indexQuotes;
@@ -295,9 +297,11 @@ function App() {
   const openRisk = positions.reduce((total, position) => total + position.risk, 0);
   const dailyGatePass = riskConfigured && realizedLoss + openRisk + plannedRisk <= Number(dailyLimit);
   const quoteFresh = quote !== null && Date.now() - quote.receivedAt < 60_000;
-  const tradeGate = evaluateTradeGate(agentAnalysis, modelSnapshot);
+  const multiTimeframe = evaluateMultiTimeframeConfirmation(multiTimeframeCandles);
+  const tradeGate = evaluateTradeGate(agentAnalysis, modelSnapshot, Date.now(), multiTimeframe);
   const gates = [
-    { label: "AI multi-confirmation", pass: tradeGate.allowed && tradeGate.bias === "bullish", note: tradeGate.allowed ? `Confirmed ${tradeGate.bias} view across required agents and models` : tradeGate.reasons.join(" ") },
+    { label: "5m / 15m / 1h alignment", pass: multiTimeframe.allowed, note: multiTimeframe.allowed ? `All timeframes confirm ${multiTimeframe.bias}` : [...multiTimeframe.reasons, ...multiTimeframe.findings.map((item) => `${item.timeframe}: ${item.detail}`)].join(" ") },
+    { label: "AI multi-confirmation", pass: tradeGate.allowed && tradeGate.bias === "bullish", note: tradeGate.allowed ? `Confirmed ${tradeGate.bias} view across required agents, models and timeframes` : tradeGate.reasons.join(" ") },
     { label: "Upstox market feed", pass: feedStatus === "connected" && quoteFresh, note: feedStatus === "connected" && quoteFresh ? `Live tick received ${formatTime(quote?.lastTradeTime ?? quote?.receivedAt ?? null)} IST` : "Waiting for a recent authorized Upstox quote" },
     { label: "Historical candles", pass: candles.length >= 3, note: `${candles.length} provider candles for ${timeframe}` },
     { label: "Risk limits configured", pass: riskConfigured, note: riskConfigured ? `₹${Number(riskLimit).toLocaleString("en-IN")} max risk / trade` : "Set a per-trade risk and daily loss cap" },
@@ -803,6 +807,37 @@ function App() {
       });
     return () => controller.abort();
   }, [activeInstrument, timeframe, status?.upstoxConnected]);
+
+  useEffect(() => {
+    if (!status?.upstoxConnected || !activeInstrument) {
+      setMultiTimeframeCandles({});
+      return;
+    }
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const timeframes: Timeframe[] = ["5m", "15m", "1h"];
+        const results = await Promise.all(timeframes.map(async (requestedTimeframe) => {
+          const params = new URLSearchParams({
+            instrumentKey: activeInstrument.instrumentKey,
+            timeframe: requestedTimeframe,
+          });
+          const result = await api<{ candles: Candle[] }>(`/api/candles?${params}`, { signal: controller.signal });
+          return [requestedTimeframe, result.candles] as const;
+        }));
+        if (!controller.signal.aborted) {
+          setMultiTimeframeCandles(Object.fromEntries(results) as Partial<Record<Timeframe, Candle[]>>);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setMultiTimeframeCandles({});
+          setPageError(error instanceof Error ? `Multi-timeframe history unavailable: ${error.message}` : "Multi-timeframe history unavailable.");
+        }
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [activeInstrument, status?.upstoxConnected]);
 
   useEffect(() => {
     if (!status?.upstoxConnected || !activeInstrument) {
