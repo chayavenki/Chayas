@@ -267,3 +267,6 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
   .sidebar{width:72px;padding:18px 7px}
   .main{margin-left:72px}
 }
+
+.sunlight-toggle{border:1px solid #334155;background:#131c27;color:#dbe6f3;border-radius:5px;padding:7px 9px;font-size:10px;font-weight:700;white-space:nowrap}
+.legend-line.smc-zone{display:inline-block;width:11px;height:7px;border:1px dashed #6d9aee;background:rgba(109,154,238,.15)}
