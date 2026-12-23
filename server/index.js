@@ -1314,7 +1314,7 @@ async function serveApi(request, response, url) {
     const session=await requireAdmin(request,response);if(!session)return;
     const [pending,approved]=await Promise.all([firestore().collection("appUsers").where("status","==","pending").limit(100).get(),firestore().collection("appUsers").where("status","==","approved").limit(200).get()]);
     const map=d=>{const u=d.data();return{uid:d.id,name:u.name??"—",email:u.email??null,phoneNumber:u.phoneNumber??null,createdAtMs:u.createdAtMs??0,hasCode:Boolean(u.userCodeHash)};};
-    return sendJson(response,200,{registrations:pending.docs.map(map).sort((x,y)=>x.createdAtMs-y.createdAtMs),approvedUsers:approved.docs.map(map).sort((x,y)=>x.name.localeCompare(y.name))});
+    return sendJson(response,200,{registrations:pending.docs.map(map).sort((x,y)=>x.createdAtMs-y.createdAtMs),approvedUsers:approved.docs.filter(d=>d.get("role")!=="admin").map(map).sort((x,y)=>x.name.localeCompare(y.name))});
   }
   if (url.pathname === "/api/admin/registrations" && request.method === "POST") {
     const session=await requireAdmin(request,response);if(!session)return;
