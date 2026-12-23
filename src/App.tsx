@@ -230,6 +230,9 @@ function App() {
 
   const paperStateLoadedUidRef = useRef("");
   const paperSaveTimerRef = useRef<number | null>(null);
+  const paperSavePromiseRef = useRef<Promise<void>>(Promise.resolve());
+  const paperStateSnapshotRef = useRef({ tradeDate: paperTradeDate, positions, realizedLoss, history: tradeHistory });
+  paperStateSnapshotRef.current = { tradeDate: paperTradeDate, positions, realizedLoss, history: tradeHistory };
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<number | null>(null);
   const quoteRef = useRef<Quote | null>(null);
@@ -600,22 +603,62 @@ function App() {
     return () => { cancelled = true; };
   }, [status?.authenticated, status?.user?.uid]);
 
+  const flushPaperState = useCallback(async () => {
+    const uid = status?.authenticated ? status.user?.uid : "";
+    if (!uid || paperStateLoadedUidRef.current !== uid) return;
+    if (paperSaveTimerRef.current !== null) {
+      window.clearTimeout(paperSaveTimerRef.current);
+      paperSaveTimerRef.current = null;
+    }
+    const snapshot = paperStateSnapshotRef.current;
+    const write = paperSavePromiseRef.current.catch(() => undefined).then(async () => {
+      await api("/api/paper-state", {
+        method: "PUT",
+        body: JSON.stringify({ state: snapshot }),
+      });
+    });
+    paperSavePromiseRef.current = write;
+    await write;
+  }, [status?.authenticated, status?.user?.uid]);
+
   useEffect(() => {
     const uid = status?.authenticated ? status.user?.uid : "";
     if (!uid || paperStateLoadedUidRef.current !== uid) return;
     if (paperSaveTimerRef.current !== null) window.clearTimeout(paperSaveTimerRef.current);
     paperSaveTimerRef.current = window.setTimeout(() => {
-      void api("/api/paper-state", {
-        method: "PUT",
-        body: JSON.stringify({ state: { tradeDate: paperTradeDate, positions, realizedLoss, history: tradeHistory } }),
-      }).catch((error: unknown) => {
+      paperSaveTimerRef.current = null;
+      void flushPaperState().catch((error: unknown) => {
         setPageError(error instanceof Error ? error.message : "Could not save paper trades.");
       });
-    }, 350);
+    }, 250);
     return () => {
-      if (paperSaveTimerRef.current !== null) window.clearTimeout(paperSaveTimerRef.current);
+      if (paperSaveTimerRef.current !== null) {
+        window.clearTimeout(paperSaveTimerRef.current);
+        paperSaveTimerRef.current = null;
+      }
     };
-  }, [positions, realizedLoss, tradeHistory, paperTradeDate, status?.authenticated, status?.user?.uid]);
+  }, [positions, realizedLoss, tradeHistory, paperTradeDate, status?.authenticated, status?.user?.uid, flushPaperState]);
+
+  useEffect(() => {
+    const flushOnHide = () => {
+      const uid = status?.authenticated ? status.user?.uid : "";
+      if (!uid || paperStateLoadedUidRef.current !== uid) return;
+      if (paperSaveTimerRef.current !== null) {
+        window.clearTimeout(paperSaveTimerRef.current);
+        paperSaveTimerRef.current = null;
+      }
+      const payload = JSON.stringify({ state: paperStateSnapshotRef.current });
+      void fetch("/api/paper-state", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+        credentials: "same-origin",
+        keepalive: true,
+      });
+    };
+    window.addEventListener("pagehide", flushOnHide);
+    return () => window.removeEventListener("pagehide", flushOnHide);
+  }, [status?.authenticated, status?.user?.uid]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1293,6 +1336,7 @@ function App() {
 
   async function logout() {
     try {
+      await flushPaperState();
       await Promise.all([...modelSetRef.current.entries()].map(async ([instrumentKey, model]) => {
         try {
           await saveTickModel(instrumentKey, model);
