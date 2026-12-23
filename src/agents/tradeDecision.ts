@@ -35,7 +35,8 @@ export function evaluateTradeGate(
   if (directionalBias !== "bullish" && directionalBias !== "bearish") {
     reasons.push("Trend agent has no clear directional view.");
   }
-  if (core.some((agent) => agent.bias !== directionalBias)) {
+  const directionalAgents = core.filter((agent) => agent.id !== "data-quality");
+  if (directionalAgents.some((agent) => agent.bias !== directionalBias)) {
     reasons.push("Trend, structure, volume and model agents do not all agree.");
   }
   if (analysis.consensus.status !== "ready" || analysis.consensus.bias !== directionalBias) {
