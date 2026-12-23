@@ -107,7 +107,7 @@ export function OptionBacktestingPanel({ instrumentKey, symbol, connected, defau
     <div className="backtest-status">{loading ? "Loading historical option premium candles…" : selected ? `${selected.symbol} · lot size ${selected.lotSize} · ${candles.length} candles` : "Select an available option contract."}</div>
     {error && <div className="auth-error" role="alert">{error}</div>}
     {result.status === "ready" && <div className="backtest-metrics">
-      <div className="metric"><span>NET P&amp;L · 1 UNIT</span><b className={result.netPnl >= 0 ? "positive" : "negative"}>{inr(result.netPnl)}</b></div>
+      <div className="metric"><span>NET P&amp;L · CAPITAL-SIZED</span><b className={result.netPnl >= 0 ? "positive" : "negative"}>{inr(result.netPnl)}</b></div>
       <div className="metric"><span>NET RETURN</span><b>{result.netReturnPercent.toFixed(2)}%</b></div>
       <div className="metric"><span>MAX DRAWDOWN</span><b className="negative">{result.maxDrawdownPercent.toFixed(2)}%</b></div>
       <div className="metric"><span>WIN RATE</span><b>{result.winRatePercent.toFixed(1)}%</b></div>
