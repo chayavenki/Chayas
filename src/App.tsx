@@ -814,7 +814,18 @@ function App() {
         if (!controller.signal.aborted) setHistoryLoading(false);
       });
     return () => controller.abort();
-  }, [activeInstrument, timeframe, status?.upstoxConnected]); const results = await Promise.all(timeframes.map(async (requestedTimeframe) => {
+  }, [activeInstrument, timeframe, status?.upstoxConnected]);
+
+  useEffect(() => {
+    if (!status?.upstoxConnected || !activeInstrument) {
+      setMultiTimeframeCandles({});
+      return;
+    }
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const timeframes: Timeframe[] = ["5m", "15m", "1h"];
+        const results = await Promise.all(timeframes.map(async (requestedTimeframe) => {
           const params = new URLSearchParams({
             instrumentKey: activeInstrument.instrumentKey,
             timeframe: requestedTimeframe,
@@ -1658,7 +1669,7 @@ function App() {
 
             <div className="dashboard-grid">
               <section className="panel chart-panel">
-                <div className="panel-head"><div><h3>Price action</h3><span className="panel-subtitle">{usesPublicDailyHistory ? `${publicDailyMeta?.source ?? "Public provider"} · end-of-day historical · no live ticks` : "Upstox candles · tick-updated when streaming is active"} {!usesPublicDailyHistory && <><i className={`pulse-dot ${feedStatus === "connected" ? "pulse-live" : ""}`} /> {feedStatus}</>}</span></div><div className="timeframes">{timeframes.map((frame) => <button key={frame} className={timeframe === frame ? "active" : ""} onClick={() => setTimeframe(frame)}>{frame}</button>)}</div></div>
+                <div className="panel-head"><div><h3>Price action</h3><span className="panel-subtitle">Upstox candles · tick-updated when streaming is active <i className={`pulse-dot ${feedStatus === "connected" ? "pulse-live" : ""}`} /> {feedStatus}</span></div><div className="timeframes">{timeframes.map((frame) => <button key={frame} className={timeframe === frame ? "active" : ""} onClick={() => setTimeframe(frame)}>{frame}</button>)}</div></div>
                 {historyLoading ? <div className="chart-empty">Loading historical candles from Upstox…</div> : candles.length > 0 ? <PriceChart candles={candles} timeframe={timeframe} smartMoney={smartMoney} /> : <div className="chart-empty">{status.upstoxConnected ? "No historical candles are available for this instrument and timeframe." : "Connect Upstox to load real historical candles."}</div>}
                 <div className="chart-legend"><span><i className="legend-green" /> Bullish</span><span><i className="legend-red" /> Bearish</span><span><i className="legend-line support" /> Observed low</span><span><i className="legend-line smc-zone" /> Smart-money zones / events</span><span className="chart-period">{timeframe} · {candles.length} provider candles</span></div>
               </section>
