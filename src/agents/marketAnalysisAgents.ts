@@ -67,9 +67,10 @@ function trendAgent(context: MarketAgentContext): AgentFinding {
 }
 
 function structureAgent(context: MarketAgentContext): AgentFinding {
-  const candles = context.candles.slice(-20);
+  // Exclude the currently forming candle so a breakout can be confirmed against completed bars.
+  const candles = context.candles.slice(-21, -1);
   if (candles.length < 3) {
-    return finding(context, "structure", "Price structure", "Track recent support and resistance", "warming", "neutral", null, "Waiting for at least three provider candles.");
+    return finding(context, "structure", "Price structure", "Track recent support and resistance", "warming", "neutral", null, "Waiting for at least three completed provider candles.");
   }
   const support = Math.min(...candles.map((candle) => candle.low));
   const resistance = Math.max(...candles.map((candle) => candle.high));
