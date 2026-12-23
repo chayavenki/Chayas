@@ -48,6 +48,15 @@ type Position = {
   automatic: boolean;
   openedAt: number;
 };
+type ClosedPaperTrade = Position & {
+  exit: number;
+  pnl: number;
+  closedAt: number;
+  reason: "manual" | "stop" | "target";
+};
+function indiaDateKey(timestamp = Date.now()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(timestamp);
+}
 type Profile = {
   user_name?: string;
   user_id?: string;
@@ -204,6 +213,9 @@ function App() {
   const [automation, setAutomation] = useState(false);
   const [positions, setPositions] = useState<Position[]>([]);
   const [realizedLoss, setRealizedLoss] = useState(0);
+  const [tradeHistory, setTradeHistory] = useState<ClosedPaperTrade[]>([]);
+  const paperStateLoadedUidRef = useRef("");
+  const paperSaveTimerRef = useRef<number | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<number | null>(null);
   const quoteRef = useRef<Quote | null>(null);
@@ -534,6 +546,46 @@ function App() {
   }, [activeInstrument?.instrumentKey]);
 
   useEffect(() => {
+    const uid = status?.authenticated ? status.user?.uid : "";
+    if (!uid) {
+      paperStateLoadedUidRef.current = "";
+      return;
+    }
+    let cancelled = false;
+    paperStateLoadedUidRef.current = "";
+    void api<{ state: { tradeDate: string; positions: Position[]; realizedLoss: number; history: ClosedPaperTrade[] } | null }>("/api/paper-state")
+      .then(({ state }) => {
+        if (cancelled) return;
+        const today = indiaDateKey();
+        setPositions(state?.tradeDate === today ? state.positions : []);
+        setRealizedLoss(state?.tradeDate === today ? state.realizedLoss : 0);
+        setTradeHistory(state?.history ?? []);
+        paperStateLoadedUidRef.current = uid;
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setPageError(error instanceof Error ? error.message : "Could not load saved paper trades.");
+      });
+    return () => { cancelled = true; };
+  }, [status?.authenticated, status?.user?.uid]);
+
+  useEffect(() => {
+    const uid = status?.authenticated ? status.user?.uid : "";
+    if (!uid || paperStateLoadedUidRef.current !== uid) return;
+    if (paperSaveTimerRef.current !== null) window.clearTimeout(paperSaveTimerRef.current);
+    paperSaveTimerRef.current = window.setTimeout(() => {
+      void api("/api/paper-state", {
+        method: "PUT",
+        body: JSON.stringify({ state: { tradeDate: indiaDateKey(), positions, realizedLoss, history: tradeHistory } }),
+      }).catch((error: unknown) => {
+        setPageError(error instanceof Error ? error.message : "Could not save paper trades.");
+      });
+    }, 350);
+    return () => {
+      if (paperSaveTimerRef.current !== null) window.clearTimeout(paperSaveTimerRef.current);
+    };
+  }, [positions, realizedLoss, tradeHistory, status?.authenticated, status?.user?.uid]);
+
+  useEffect(() => {
     if (!status?.authenticated) return;
     const trimmedSearch = search.trim();
     if (currentGroup === "stocks" && trimmedSearch.length < 2) {
@@ -845,6 +897,13 @@ function App() {
     if (exits.length === 0) return;
     const exitKeys = new Set(exits.map((position) => position.instrumentKey));
     setPositions((current) => current.filter((position) => !exitKeys.has(position.instrumentKey)));
+    setTradeHistory((current) => [...current, ...exits.map((position) => ({
+      ...position,
+      exit: quote.lastPrice,
+      pnl: (quote.lastPrice - position.entry) * position.quantity,
+      closedAt: Date.now(),
+      reason: quote.lastPrice <= position.stop ? "stop" as const : "target" as const,
+    }))].slice(-5000));
     setRealizedLoss((current) => current + exits.reduce((total, position) => {
       const pnl = (quote.lastPrice - position.entry) * position.quantity;
       return total + Math.max(0, -pnl);
@@ -1235,6 +1294,7 @@ function App() {
     const closingPrice = quote?.instrumentKey === position.instrumentKey ? quote.lastPrice : position.entry;
     const pnl = (closingPrice - position.entry) * position.quantity;
     setRealizedLoss((current) => current + Math.max(0, -pnl));
+    setTradeHistory((current) => [...current, { ...position, exit: closingPrice, pnl, closedAt: Date.now(), reason: "manual" }].slice(-5000));
     setPositions((current) => current.filter((item) => item.instrumentKey !== position.instrumentKey));
     setMessage(`Paper ${position.symbol} position closed at ${fmtPrice(closingPrice)}.`);
   }
