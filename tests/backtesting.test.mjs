@@ -15,7 +15,7 @@ const indicatorUrl = `data:text/javascript;base64,${Buffer.from(indicatorJs).toS
 const backtestJs = (await transpile("../src/agents/backtesting.ts"))
   .replace('from "./technicalIndicators";', `from "${indicatorUrl}";`);
 const backtestUrl = `data:text/javascript;base64,${Buffer.from(backtestJs).toString("base64")}`;
-const { runEmaBacktest, DEFAULT_BACKTEST_CONFIG } = await import(backtestUrl);
+const { runEmaBacktest, runWalkForwardBacktest, DEFAULT_BACKTEST_CONFIG } = await import(backtestUrl);
 
 function candle(time, close) {
   return { time, open: close, high: close + 0.5, low: close - 0.5, close, volume: 1000, oi: 0 };
@@ -54,4 +54,23 @@ test("executes only whole quantity steps and deducts fees plus slippage", () => 
     assert.equal(trade.costs, trade.fees + trade.slippage);
     assert.ok(trade.netPnl < trade.grossPnl);
   }
+});
+
+test("walk-forward folds warm up on past data and report independent out-of-sample returns", () => {
+  const candles = Array.from({ length: 90 }, (_, index) => {
+    const close = 100 + Math.sin(index / 4) * 8 + index * 0.08;
+    return candle(index * 60_000, close);
+  });
+  const result = runWalkForwardBacktest(candles, {
+    ...DEFAULT_BACKTEST_CONFIG,
+    fastPeriod: 3,
+    slowPeriod: 7,
+    initialCapital: 10_000,
+    quantityStep: 1,
+  }, 3);
+  assert.equal(result.status, "ready");
+  assert.equal(result.folds.length, 3);
+  assert.ok(result.folds.every((fold) => fold.trainingCandles >= 9 && fold.testingCandles >= 2));
+  assert.equal(result.totalTrades, result.folds.reduce((sum, fold) => sum + fold.result.trades.length, 0));
+  assert.equal(result.profitableFolds, result.folds.filter((fold) => fold.result.netReturnPercent > 0).length);
 });
