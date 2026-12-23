@@ -30,6 +30,7 @@ export function BacktestingPanel({ instrumentKey, symbol, connected, defaultTime
 
   useEffect(() => {
     if (!connected || !instrumentKey) {
+      setLoading(false);
       setCandles([]);
       setError("Connect Upstox and select an instrument to load real historical candles.");
       return;
