@@ -1,5 +1,6 @@
 import type { AgentAnalysis, AgentFinding, MarketBias } from "./marketAnalysisAgents";
 import type { LiveTickModelSnapshot } from "../models/liveTickModels";
+import type { MultiTimeframeConfirmation } from "./multiTimeframeConfirmation";
 
 export interface TradeGateResult {
   allowed: boolean;
@@ -13,8 +14,15 @@ export function evaluateTradeGate(
   analysis: AgentAnalysis | null,
   model: LiveTickModelSnapshot | null,
   now = Date.now(),
+  multiTimeframe: MultiTimeframeConfirmation | null = null,
 ): TradeGateResult {
   const reasons: string[] = [];
+  if (!multiTimeframe?.allowed) {
+    reasons.push(...(multiTimeframe?.reasons ?? ["Waiting for multi-timeframe confirmation."]));
+  }
+  if (multiTimeframe?.allowed && analysis && multiTimeframe.bias !== analysis.consensus.bias) {
+    reasons.push("Multi-timeframe direction conflicts with market-agent consensus.");
+  }
   if (!analysis) return { allowed: false, bias: "neutral", reasons: ["Waiting for fresh market-agent analysis."] };
 
   const ageMs = now - analysis.updatedAt;
