@@ -242,7 +242,7 @@ async function getApprovedAccess(decoded) {
       updatedAtMs: Date.now(),
     }, { merge: true });
     let record = { ...current, role: "admin", status: "approved", phoneNumber: phoneNumber ?? current.phoneNumber };
-    if (!hasConfiguredPin(record)) {
+    if (!hasConfiguredAdminCode(record)) {
       const initialAdminCode = process.env.ADMIN_LOGIN_CODE;
       if (!/^\d{6}$/.test(initialAdminCode ?? "")) {
         throw authFailure(503, "Admin sign-in is not configured. Set the ADMIN_LOGIN_CODE secret in Cloud Run.");
@@ -252,10 +252,10 @@ async function getApprovedAccess(decoded) {
       await firestore().runTransaction(async (transaction) => {
         const latest = await transaction.get(ref);
         const latestRecord = latest.exists ? latest.data() : {};
-        if (!hasConfiguredPin(latestRecord)) {
+        if (!hasConfiguredAdminCode(latestRecord)) {
           transaction.set(ref, {
-            pinSalt: salt,
-            pinHash: hash,
+            adminCodeSalt: salt,
+            adminCodeHash: hash,
             pinSetDay: indiaDateKey(),
             updatedAtMs: Date.now(),
           }, { merge: true });
@@ -267,7 +267,7 @@ async function getApprovedAccess(decoded) {
     return {
       record,
       role: "admin",
-      pinConfigured: hasConfiguredPin(record),
+      pinConfigured: hasConfiguredAdminCode(record),
     };
   }
 
@@ -486,6 +486,11 @@ async function verifyLoginCode(ref, uid, code, kind, dayKey = "") {
 
 function pinDigest(pin, salt) {
   return scryptAsync(pin, salt, 64).then((value) => Buffer.from(value).toString("hex"));
+}
+
+function hasConfiguredAdminCode(record) {
+  return typeof record?.adminCodeSalt === "string" && record.adminCodeSalt.length > 0
+    && typeof record?.adminCodeHash === "string" && record.adminCodeHash.length > 0;
 }
 
 function getOAuthError() {
@@ -873,9 +878,12 @@ async function serveApi(request, response, url) {
       recordLoginFailure(request);
       return sendJson(response, 400, { error: "Enter a 6-digit PIN to complete sign-in." });
     }
+    const storedCode = access.role === "admin"
+      ? { salt: access.record.adminCodeSalt, hash: access.record.adminCodeHash }
+      : { salt: access.record.pinSalt, hash: access.record.pinHash };
     if (access.pinConfigured) {
-      const candidate = await pinDigest(pin, access.record.pinSalt);
-      if (!safeEqual(candidate, access.record.pinHash)) {
+      const candidate = await pinDigest(pin, storedCode.salt);
+      if (!safeEqual(candidate, storedCode.hash)) {
         recordLoginFailure(request);
         return sendJson(response, 401, { error: "The PIN is incorrect." });
       }
@@ -886,8 +894,9 @@ async function serveApi(request, response, url) {
       const salt = randomBytes(16).toString("base64url");
       const hash = await pinDigest(pin, salt);
       await accessRef(decoded.uid).set({
-        pinSalt: salt,
-        pinHash: hash,
+        ...(access.role === "admin"
+          ? { adminCodeSalt: salt, adminCodeHash: hash }
+          : { pinSalt: salt, pinHash: hash }),
         pinSetDay: indiaDateKey(),
         updatedAtMs: Date.now(),
       }, { merge: true });
@@ -1155,8 +1164,9 @@ async function serveApi(request, response, url) {
     const salt = randomBytes(16).toString("base64url");
     const hash = await pinDigest(pin, salt);
     await accessRef(session.uid).set({
-      pinSalt: salt,
-      pinHash: hash,
+      ...(session.role === "admin"
+        ? { adminCodeSalt: salt, adminCodeHash: hash }
+        : { pinSalt: salt, pinHash: hash }),
       pinSetDay: indiaDateKey(),
       updatedAtMs: Date.now(),
     }, { merge: true });
