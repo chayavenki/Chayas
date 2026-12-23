@@ -172,6 +172,7 @@ export function runEmaBacktest(
     };
   };
 
+  const getOpenPosition = (): OpenPosition | null => position;
   let previousFast: number | null = null;
   let previousSlow: number | null = null;
   const warmup = config.slowPeriod - 1;
@@ -179,16 +180,17 @@ export function runEmaBacktest(
     const closes = candles.slice(0, index + 1).map((c) => c.close);
     const fast = ema(closes, config.fastPeriod);
     const slow = ema(closes, config.slowPeriod);
-    if (index > 0 && position) exposureBars += 1;
+    if (index > 0 && getOpenPosition()) exposureBars += 1;
 
     // Mark-to-market open position on this completed close for drawdown tracking.
     equity = capital;
-    if (position) {
-      const unrealized = position.side === "LONG"
-        ? position.quantity * (candles[index].close - position.entryReferencePrice)
-        : position.quantity * (position.entryReferencePrice - candles[index].close);
-      const estimatedExitSlippage = position.quantity * candles[index].close * slippageRate;
-      equity += unrealized - position.entryCost - position.entrySlippage - position.quantity * candles[index].close * feeRate - estimatedExitSlippage;
+    const activePosition = getOpenPosition();
+    if (activePosition) {
+      const unrealized = activePosition.side === "LONG"
+        ? activePosition.quantity * (candles[index].close - activePosition.entryReferencePrice)
+        : activePosition.quantity * (activePosition.entryReferencePrice - candles[index].close);
+      const estimatedExitSlippage = activePosition.quantity * candles[index].close * slippageRate;
+      equity += unrealized - activePosition.entryCost - activePosition.entrySlippage - activePosition.quantity * candles[index].close * feeRate - estimatedExitSlippage;
     }
     peak = Math.max(peak, equity);
     if (peak > 0) maxDrawdown = Math.max(maxDrawdown, (peak - equity) / peak * 100);
@@ -206,13 +208,13 @@ export function runEmaBacktest(
     const next = candles[index + 1];
     if (!next) {
       // Close at the final bar close, with costs, so the report is fully realized.
-      if (position) closePosition(candles[index], candles[index].close);
+      if (getOpenPosition()) closePosition(candles[index], candles[index].close);
       break;
     }
     const crossedUp = previousFast !== null && previousSlow !== null && previousFast <= previousSlow && fast > slow;
     const crossedDown = previousFast !== null && previousSlow !== null && previousFast >= previousSlow && fast < slow;
     if (crossedUp) {
-      if (position) closePosition(next, next.open);
+      if (getOpenPosition()) closePosition(next, next.open);
       openPosition(next, "LONG");
     } else if (crossedDown) {
       if (position) closePosition(next, next.open);
