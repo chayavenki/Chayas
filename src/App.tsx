@@ -481,6 +481,9 @@ function App() {
           pendingPrimaryAuthRef.current = false;
           if (!pinAuthUidRef.current) pinAuthIdTokenRef.current = "";
           if (accountUidRef.current) {
+            await flushPaperState().catch((error: unknown) => {
+              setPageError(error instanceof Error ? error.message : "Could not save paper trades before account change.");
+            });
             await flushModelCheckpoints();
             accountUidRef.current = "";
             clearAccountState();
@@ -514,6 +517,9 @@ function App() {
             pinAuthUidRef.current = "";
             pinAuthIdTokenRef.current = "";
             if (accountUidRef.current) {
+              await flushPaperState().catch((error: unknown) => {
+                setPageError(error instanceof Error ? error.message : "Could not save paper trades before account change.");
+              });
               await flushModelCheckpoints();
               accountUidRef.current = "";
               clearAccountState();
@@ -540,13 +546,16 @@ function App() {
       }
     });
     return unsubscribe;
-  }, [clearAccountState, firebaseAuth, flushModelCheckpoints, refreshStatus]);
+  }, [clearAccountState, firebaseAuth, flushModelCheckpoints, flushPaperState, refreshStatus]);
 
   useEffect(() => {
     const expiresAt = status?.authenticated ? status.user?.expiresAt : undefined;
     if (!expiresAt) return;
     const timer = window.setTimeout(() => {
       void (async () => {
+        await flushPaperState().catch((error: unknown) => {
+          setPageError(error instanceof Error ? error.message : "Could not save paper trades before session expiry.");
+        });
         await api("/api/logout", { method: "POST" }).catch(() => undefined);
         pendingPrimaryAuthRef.current = false;
         pinAuthUidRef.current = "";
@@ -561,7 +570,7 @@ function App() {
       })();
     }, Math.max(0, expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [clearAccountState, firebaseAuth, status?.authenticated, status?.user?.expiresAt]);
+  }, [clearAccountState, firebaseAuth, flushPaperState, status?.authenticated, status?.user?.expiresAt]);
 
   useEffect(() => {
     timeframeRef.current = timeframe;
