@@ -890,7 +890,8 @@ async function serveApi(request, response, url) {
     if(!checkLoginThrottle(request,response)) return;
     const body=await readJsonBody(request), email=typeof body.email==="string"?body.email.trim().toLowerCase():"", code=typeof body.code==="string"?body.code.trim():"", configured=process.env.ADMIN_LOGIN_CODE??"";
     if(email!==ADMIN_EMAIL||!/^\d{6}$/.test(code)||!/^\d{6}$/.test(configured)||!safeEqual(code,configured)){recordLoginFailure(request);return sendJson(response,401,{error:"Admin email or access code is incorrect."});}
-    let user;try{user=await firebaseAuth().getUserByEmail(ADMIN_EMAIL);}catch(e){if(e.code==="auth/user-not-found")user=await firebaseAuth().createUser({email:ADMIN_EMAIL,displayName:"Administrator",emailVerified:false});else throw e;}
+    let user;try{user=await firebaseAuth().getUserByEmail(ADMIN_EMAIL);}catch(e){if(e.code==="auth/user-not-found")return sendJson(response,503,{error:"Sign in once with the Admin Google account before using Admin code login."});else throw e;}
+    if (user.emailVerified !== true) return sendJson(response, 403, { error: "The Admin Firebase email must be verified before code login can be used." });
     const expiresAt=sessionExpiry(),maxAge=Math.max(60,Math.floor((expiresAt-Date.now())/1000));
     setCookie(response,appCookie,appSessionValue(user.uid,expiresAt,{email:ADMIN_EMAIL,displayName:user.displayName??"Administrator",role:"admin",phoneNumber:user.phoneNumber??null,pinConfigured:true}),maxAge);
     loginAttempts.delete(clientIp(request));return sendJson(response,200,{authenticated:true,uid:user.uid});
