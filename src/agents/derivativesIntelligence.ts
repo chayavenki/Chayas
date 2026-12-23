@@ -99,7 +99,7 @@ function candidate(
 ): { value: OptionCandidate | null; reasons: string[] } {
   const reasons: string[] = [];
   if (!leg) return { value: null, reasons: [`${side} contract is missing.`] };
-  if (!strike.instrumentKey && !leg.instrumentKey) {
+  if (typeof leg.instrumentKey !== "string" || leg.instrumentKey.trim().length === 0) {
     return { value: null, reasons: [`${side} contract has no instrument identifier.`] };
   }
   if (!Number.isFinite(strike.strike) || strike.strike <= 0) {
