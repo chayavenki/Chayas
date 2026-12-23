@@ -71,7 +71,7 @@ export function OptionBacktestingPanel({ instrumentKey, symbol, connected, defau
   }, [instrumentKey, expiry, side, connected]);
 
   useEffect(() => {
-    if (!connected || !contractKey) { setCandles([]); return; }
+    if (!connected || !contractKey) { setLoading(false); setCandles([]); return; }
     const controller = new AbortController();
     setLoading(true); setCandles([]); setError("");
     const params = new URLSearchParams({ instrumentKey: contractKey, timeframe });
