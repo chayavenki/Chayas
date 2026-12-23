@@ -23,7 +23,10 @@ export function evaluateTradeGate(
   if (multiTimeframe?.allowed && analysis && multiTimeframe.bias !== analysis.consensus.bias) {
     reasons.push("Multi-timeframe direction conflicts with market-agent consensus.");
   }
-  if (!analysis) return { allowed: false, bias: "neutral", reasons: ["Waiting for fresh market-agent analysis."] };
+  if (!analysis) {
+    reasons.push("Waiting for fresh market-agent analysis.");
+    return { allowed: false, bias: "neutral", reasons };
+  }
 
   const ageMs = now - analysis.updatedAt;
   if (ageMs < -5_000 || ageMs > 30_000) reasons.push("Market-agent analysis is stale.");
