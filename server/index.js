@@ -1153,7 +1153,7 @@ async function serveApi(request, response, url) {
         return sendJson(response, 503, { error: "Persistent paper trading storage is unavailable. Check Firestore setup and service permissions." });
       }
     }
-    const body = await readJsonBody(request, 1024 * 1024);
+    const body = await readJsonBody(request, 4 * 1024 * 1024);
     if (!isPaperTradingState(body.state)) {
       return sendJson(response, 400, { error: "Paper trading state has an invalid shape." });
     }
