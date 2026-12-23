@@ -30,7 +30,7 @@ test("rejects invalid configuration", () => {
 });
 
 test("requires enough completed candles after excluding newest candle", () => {
-  const result = runEmaBacktest(trendCandles.slice(0, 5), { ...DEFAULT_BACKTEST_CONFIG, slowPeriod: 4 });
+  const result = runEmaBacktest(trendCandles.slice(0, 5), { ...DEFAULT_BACKTEST_CONFIG, fastPeriod: 2, slowPeriod: 4 });
   assert.equal(result.status, "insufficient-data");
 });
 
