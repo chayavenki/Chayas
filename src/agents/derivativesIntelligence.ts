@@ -50,10 +50,44 @@ export const DEFAULT_OPTION_SCREEN: OptionScreenConfig = {
   maxDaysToExpiry: 45,
 };
 
-function daysToExpiry(expiry: string, now: number): number | null {
+/**
+ * Upstox commonly supplies expiry as YYYY-MM-DD. Treat that as the NSE/MCX
+ * trading date ending at 15:30 IST (10:00 UTC), rather than midnight UTC.
+ * Explicit timestamps retain their supplied timezone semantics.
+ */
+function expiryTimestamp(expiry: string): number | null {
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expiry);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const timestamp = Date.UTC(year, month - 1, day, 10, 0);
+    const parsed = new Date(timestamp);
+    if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) return null;
+    return timestamp;
+  }
   const parsed = Date.parse(expiry);
-  if (!Number.isFinite(parsed)) return null;
-  return (parsed - now) / 86_400_000;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function daysToExpiry(expiry: string, now: number): number | null {
+  const timestamp = expiryTimestamp(expiry);
+  if (timestamp === null) return null;
+  return (timestamp - now) / 86_400_000;
+}
+
+function validConfig(config: OptionScreenConfig): boolean {
+  const values = Object.values(config);
+  return values.every(Number.isFinite)
+    && config.minOpenInterest >= 0
+    && config.minVolume >= 0
+    && config.maxSpreadPercent > 0
+    && config.minAbsoluteDelta >= 0
+    && config.maxAbsoluteDelta <= 1
+    && config.minAbsoluteDelta <= config.maxAbsoluteDelta
+    && config.maxImpliedVolatility >= 0
+    && config.minDaysToExpiry >= 0
+    && config.maxDaysToExpiry >= config.minDaysToExpiry;
 }
 
 function candidate(
@@ -65,6 +99,12 @@ function candidate(
 ): { value: OptionCandidate | null; reasons: string[] } {
   const reasons: string[] = [];
   if (!leg) return { value: null, reasons: [`${side} contract is missing.`] };
+  if (!strike.instrumentKey && !leg.instrumentKey) {
+    return { value: null, reasons: [`${side} contract has no instrument identifier.`] };
+  }
+  if (!Number.isFinite(strike.strike) || strike.strike <= 0) {
+    return { value: null, reasons: [`${side} contract has an invalid strike.`] };
+  }
   const required = [leg.ltp, leg.volume, leg.oi, leg.bid, leg.ask, leg.delta, leg.iv];
   if (required.some((value) => value === null || !Number.isFinite(value))) {
     return { value: null, reasons: [`${side} contract has incomplete quote or Greeks data.`] };
@@ -76,7 +116,7 @@ function candidate(
   const oi = leg.oi!;
   const delta = leg.delta!;
   const iv = leg.iv!;
-  if (ltp <= 0 || bid <= 0 || ask < bid || volume < 0 || oi < 0 || iv < 0) {
+  if (ltp <= 0 || bid <= 0 || ask < bid || ask <= 0 || volume < 0 || oi < 0 || iv < 0 || Math.abs(delta) > 1) {
     return { value: null, reasons: [`${side} contract has invalid market data.`] };
   }
   const spreadPercent = ((ask - bid) / ((ask + bid) / 2)) * 100;
@@ -92,8 +132,8 @@ function candidate(
   if (side === "PE" && delta >= 0) reasons.push("Put delta is not negative.");
   if (reasons.length) return { value: null, reasons };
 
-  const liquidityScore = Math.min(1, oi / (config.minOpenInterest * 5)) * 25
-    + Math.min(1, volume / (config.minVolume * 5)) * 25;
+  const liquidityScore = Math.min(1, oi / Math.max(1, config.minOpenInterest * 5)) * 25
+    + Math.min(1, volume / Math.max(1, config.minVolume * 5)) * 25;
   const spreadScore = Math.max(0, 25 * (1 - spreadPercent / config.maxSpreadPercent));
   const deltaScore = Math.max(0, 25 * (1 - Math.abs(absoluteDelta - 0.45) / 0.45));
   return {
@@ -132,6 +172,9 @@ export function analyzeOptionChain(
   }
   if (!Number.isFinite(now) || strikes.length === 0) {
     return { bias, status: "blocked", call: null, put: null, blockedReasons: ["No valid option-chain snapshot is available."] };
+  }
+  if (!validConfig(config)) {
+    return { bias, status: "blocked", call: null, put: null, blockedReasons: ["Option-screen configuration is invalid; no contracts were ranked."] };
   }
   const calls = strikes.map((strike) => candidate("CE", strike, strike.call, config, now).value).filter((item): item is OptionCandidate => item !== null);
   const puts = strikes.map((strike) => candidate("PE", strike, strike.put, config, now).value).filter((item): item is OptionCandidate => item !== null);
