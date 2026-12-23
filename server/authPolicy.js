@@ -18,7 +18,7 @@ export function isAdminIdentity(identity) {
 }
 
 export function isFourDigitLoginCode(value) {
-  return typeof value === "string" && /^\\d{4}$/.test(value);
+  return typeof value === "string" && /^\d{4}$/.test(value);
 }
 
 export function hasConfiguredPin(record) {
