@@ -672,10 +672,11 @@ async function buildStockScreener(token) {
     && row.underlying_type === "EQUITY"
     && row.underlying_key && equityByKey.has(row.underlying_key)
     && Number(row.expiry) > now);
-  const underlyings = [...new Set(optionRows
-    .filter((row) => ["CE", "PE"].includes(row.instrument_type))
-    .map((row) => row.underlying_key))];
-  if (underlyings.length === 0) return { candidates: [], scanned: 0, source: "Upstox NSE cash quotes + stock option chains" };
+  const underlyings = [...new Set(optionRows.map((row) => row.underlying_key))];
+  if (underlyings.length === 0) {
+    return { candidates: [], scanned: 0, source: "Upstox NSE F&O option-chain open interest" };
+  }
+
   const quoteMap = new Map();
   for (let offset = 0; offset < underlyings.length; offset += 500) {
     const batch = underlyings.slice(offset, offset + 500);
@@ -687,21 +688,7 @@ async function buildStockScreener(token) {
       if (quote) quoteMap.set(instrumentKey, quote);
     }
   }
-  const ranked = [...quoteMap.values()].map((quote) => {
-    const row = equityByKey.get(quote.instrumentKey);
-    const pct = quote.previousClose && quote.previousClose > 0
-      ? (quote.lastPrice - quote.previousClose) / quote.previousClose * 100 : null;
-    return {
-      instrumentKey: quote.instrumentKey,
-      symbol: row?.trading_symbol ?? quote.instrumentKey,
-      name: row?.name ?? row?.short_name ?? row?.trading_symbol ?? quote.instrumentKey,
-      lastPrice: quote.lastPrice,
-      changePercent: pct,
-      volume: quote.volume,
-    };
-  }).filter((item) => item.changePercent !== null)
-    .sort((a, b) => Math.abs(b.changePercent) - Math.abs(a.changePercent))
-    .slice(0, 12);
+
   const expiryByUnderlying = new Map();
   for (const row of optionRows) {
     const previous = expiryByUnderlying.get(row.underlying_key);
@@ -709,43 +696,57 @@ async function buildStockScreener(token) {
       expiryByUnderlying.set(row.underlying_key, row);
     }
   }
+
+  const candidates = [];
   let cursor = 0;
-  const candidates = new Array(ranked.length);
-  const workers = Array.from({ length: Math.min(4, ranked.length) }, async () => {
-    while (cursor < ranked.length) {
-      const index = cursor++;
-      const item = ranked[index];
-      const expiryRow = expiryByUnderlying.get(item.instrumentKey);
-      let callOi = null;
-      let putOi = null;
-      let pcr = null;
-      let maxCallOiStrike = null;
-      let maxPutOiStrike = null;
-      if (expiryRow) {
-        try {
-          const expiry = new Date(Number(expiryRow.expiry)).toISOString().slice(0, 10);
-          const params = new URLSearchParams({ instrument_key: item.instrumentKey, expiry_date: expiry });
-          const chain = await upstoxJson(`/v2/option/chain?${params}`, token);
-          const rows = chain.data ?? [];
-          callOi = rows.reduce((sum, row) => sum + (finiteOrNull(row.call_options?.market_data?.oi) ?? 0), 0);
-          putOi = rows.reduce((sum, row) => sum + (finiteOrNull(row.put_options?.market_data?.oi) ?? 0), 0);
-          pcr = callOi > 0 ? putOi / callOi : null;
-          const callMax = rows.reduce((best, row) => (finiteOrNull(row.call_options?.market_data?.oi) ?? 0) > (finiteOrNull(best?.call_options?.market_data?.oi) ?? 0) ? row : best, null);
-          const putMax = rows.reduce((best, row) => (finiteOrNull(row.put_options?.market_data?.oi) ?? 0) > (finiteOrNull(best?.put_options?.market_data?.oi) ?? 0) ? row : best, null);
-          maxCallOiStrike = callMax ? finiteOrNull(callMax.strike_price) : null;
-          maxPutOiStrike = putMax ? finiteOrNull(putMax.strike_price) : null;
-        } catch {
-          // Keep the cash-equity quote visible when an individual option chain is unavailable.
-        }
+  let scanned = 0;
+  const workers = Array.from({ length: Math.min(5, underlyings.length) }, async () => {
+    while (cursor < underlyings.length) {
+      const instrumentKey = underlyings[cursor++];
+      const expiryRow = expiryByUnderlying.get(instrumentKey);
+      if (!expiryRow) continue;
+      const expiry = new Date(Number(expiryRow.expiry)).toISOString().slice(0, 10);
+      try {
+        const params = new URLSearchParams({ instrument_key: instrumentKey, expiry_date: expiry });
+        const chain = await upstoxJson(`/v2/option/chain?${params}`, token);
+        const rows = chain.data ?? [];
+        if (rows.length === 0) continue;
+        const callOi = rows.reduce((sum, row) => sum + (finiteOrNull(row.call_options?.market_data?.oi) ?? 0), 0);
+        const putOi = rows.reduce((sum, row) => sum + (finiteOrNull(row.put_options?.market_data?.oi) ?? 0), 0);
+        const totalOi = callOi + putOi;
+        if (totalOi <= 0) continue;
+        scanned += 1;
+        const quote = quoteMap.get(instrumentKey);
+        const stock = equityByKey.get(instrumentKey);
+        const callMax = rows.reduce((best, row) => (finiteOrNull(row.call_options?.market_data?.oi) ?? 0) > (finiteOrNull(best?.call_options?.market_data?.oi) ?? 0) ? row : best, null);
+        const putMax = rows.reduce((best, row) => (finiteOrNull(row.put_options?.market_data?.oi) ?? 0) > (finiteOrNull(best?.put_options?.market_data?.oi) ?? 0) ? row : best, null);
+        candidates.push({
+          instrumentKey,
+          symbol: stock?.trading_symbol ?? instrumentKey,
+          name: stock?.name ?? stock?.short_name ?? stock?.trading_symbol ?? instrumentKey,
+          lastPrice: quote?.lastPrice ?? null,
+          changePercent: quote?.previousClose && quote.previousClose > 0
+            ? (quote.lastPrice - quote.previousClose) / quote.previousClose * 100 : null,
+          volume: quote?.volume ?? null,
+          expiry,
+          callOi,
+          putOi,
+          totalOi,
+          pcr: callOi > 0 ? putOi / callOi : null,
+          maxCallOiStrike: callMax ? finiteOrNull(callMax.strike_price) : null,
+          maxPutOiStrike: putMax ? finiteOrNull(putMax.strike_price) : null,
+        });
+      } catch {
+        // An unavailable option chain is excluded; it must not be ranked as zero or guessed.
       }
-      candidates[index] = { ...item, expiry: expiryRow ? new Date(Number(expiryRow.expiry)).toISOString().slice(0, 10) : null, callOi, putOi, pcr, maxCallOiStrike, maxPutOiStrike };
     }
   });
   await Promise.all(workers);
+  candidates.sort((left, right) => right.totalOi - left.totalOi);
   return {
-    candidates,
-    scanned: quoteMap.size,
-    source: "Upstox NSE cash-equity quotes and nearest-expiry stock option chains",
+    candidates: candidates.slice(0, 10),
+    scanned,
+    source: "Upstox NSE F&O nearest-expiry option chains; ranked by combined CE + PE open interest",
     generatedAt: Date.now(),
   };
 }
@@ -1541,7 +1542,7 @@ async function serveApi(request, response, url) {
     const master = await fetchInstrumentMaster();
     const contracts = master.filter((item) =>
       item.underlying_key === underlyingKey
-      && ["NSE_FO", "BSE_FO"].includes(item.segment)
+      && ["NSE_FO", "BSE_FO", "MCX_FO"].includes(item.segment)
       && item.instrument_type === side
       && new Date(Number(item.expiry)).toISOString().slice(0, 10) === expiry
       && item.instrument_key
@@ -1568,7 +1569,7 @@ async function serveApi(request, response, url) {
     const master = await fetchInstrumentMaster();
     const expiries = [...new Set(master
       .filter((item) => item.underlying_key === instrumentKey
-        && ["NSE_FO", "BSE_FO"].includes(item.segment)
+        && ["NSE_FO", "BSE_FO", "MCX_FO"].includes(item.segment)
         && Number(item.expiry) > Date.now())
       .map((item) => new Date(Number(item.expiry)).toISOString().slice(0, 10)))]
       .sort();
