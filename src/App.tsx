@@ -483,6 +483,7 @@ function App() {
     setIndexQuotes({});
     setCandles([]);
     setPositions([]);
+    setPositionQuotes({});
     setRealizedLoss(0);
     setTradeHistory([]);
     setPaperTradeDate(indiaDateKey());
@@ -724,15 +725,9 @@ function App() {
     const timer = window.setInterval(() => {
       const today = indiaDateKey();
       if (today === paperTradeDate) return;
-      const closedAt = Date.now();
-      setTradeHistory((current) => [
-        ...current,
-        ...positions.map((position) => ({ ...position, exit: position.entry, pnl: 0, closedAt, reason: "day-reset" as const })),
-      ].slice(-5000));
-      setPositions([]);
       setRealizedLoss(0);
       setPaperTradeDate(today);
-      setMessage("New trading day: active paper portfolio reset. Previous closed trades remain in history.");
+      setMessage("New trading day: daily loss counter reset. Open paper positions are carried forward and remain subject to fresh-quote stop monitoring.");
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [paperTradeDate, positions]);
@@ -1167,10 +1162,10 @@ function App() {
   useEffect(() => {
     const now = Date.now();
     const exits = positions.flatMap((position) => {
-      const positionQuote = quote?.instrumentKey === position.instrumentKey
-        ? quote
-        : positionQuotes[position.instrumentKey];
-      if (!positionQuote || now - positionQuote.receivedAt < 0 || now - positionQuote.receivedAt >= 60_000) return [];
+      const positionQuote = [quote?.instrumentKey === position.instrumentKey ? quote : null, positionQuotes[position.instrumentKey]]
+        .filter((item): item is Quote => Boolean(item && now - item.receivedAt >= 0 && now - item.receivedAt < 60_000))
+        .sort((left, right) => right.receivedAt - left.receivedAt)[0];
+      if (!positionQuote) return [];
       if (positionQuote.lastPrice > position.stop && positionQuote.lastPrice < position.target) return [];
       return [{ position, exit: positionQuote.lastPrice, reason: positionQuote.lastPrice <= position.stop ? "stop" as const : "target" as const }];
     });
@@ -1572,8 +1567,11 @@ function App() {
   }
 
   function closePosition(position: Position) {
-    const closeQuote = quote?.instrumentKey === position.instrumentKey ? quote : positionQuotes[position.instrumentKey];
-    if (!closeQuote || Date.now() - closeQuote.receivedAt < 0 || Date.now() - closeQuote.receivedAt >= 60_000) {
+    const now = Date.now();
+    const closeQuote = [quote?.instrumentKey === position.instrumentKey ? quote : null, positionQuotes[position.instrumentKey]]
+      .filter((item): item is Quote => Boolean(item && now - item.receivedAt >= 0 && now - item.receivedAt < 60_000))
+      .sort((left, right) => right.receivedAt - left.receivedAt)[0];
+    if (!closeQuote) {
       setMessage("Manual close blocked: waiting for a fresh quote for this exact position. The position remains open.");
       return;
     }
