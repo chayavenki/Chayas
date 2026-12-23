@@ -213,9 +213,6 @@ function App() {
   const [indexQuotes, setIndexQuotes] = useState<Record<string, Quote>>({});
   const [modelSnapshot, setModelSnapshot] = useState<LiveTickModelSnapshot | null>(null);
   const [candles, setCandles] = useState<Candle[]>([]);
-  const [publicDailyCandles, setPublicDailyCandles] = useState<Candle[]>([]);
-  const [publicDailyMeta, setPublicDailyMeta] = useState<{ source: string; sourceSymbol: string; receivedAt: number; latency: string } | null>(null);
-  const [publicDailyError, setPublicDailyError] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
   const [feedStatus, setFeedStatus] = useState<FeedStatus>("disconnected");
   const [showChain, setShowChain] = useState(false);
@@ -307,12 +304,7 @@ function App() {
   const dailyGatePass = riskConfigured && realizedLoss + openRisk + plannedRisk <= Number(dailyLimit);
   const quoteFresh = quote !== null && Date.now() - quote.receivedAt < 60_000;
   const multiTimeframe = evaluateMultiTimeframeConfirmation(multiTimeframeCandles);
-  const usesPublicDailyHistory = timeframe === "1D"
-    && activeInstrument?.exchange.toUpperCase().includes("BSE") === true;
-
   const smartMoney = useMemo(() => analyzeSmartMoney(candles), [candles]);
-  const chartCandles = usesPublicDailyHistory ? publicDailyCandles : candles;
-  const chartSmartMoney = useMemo(() => usesPublicDailyHistory ? analyzeSmartMoney(chartCandles) : smartMoney, [usesPublicDailyHistory, chartCandles, smartMoney]);
   const tradeGate = evaluateTradeGate(agentAnalysis, modelSnapshot, Date.now(), multiTimeframe);
   const gates = [
     { label: "5m / 15m / 1h alignment", pass: multiTimeframe.allowed, note: multiTimeframe.allowed ? `All timeframes confirm ${multiTimeframe.bias}` : [...multiTimeframe.reasons, ...multiTimeframe.findings.map((item) => `${item.timeframe}: ${item.detail}`)].join(" ") },
@@ -796,44 +788,17 @@ function App() {
   }, [groupInstruments.equity, status?.upstoxConnected]);
 
   useEffect(() => {
-    if (!activeInstrument) {
+    if (!status?.upstoxConnected || !activeInstrument) {
       setHistoryLoading(false);
-      setPublicDailyCandles([]);
-      setPublicDailyMeta(null);
-      setPublicDailyError("");
+      setCandles([]);
       return;
     }
     const controller = new AbortController();
     setHistoryLoading(true);
-    if (timeframe === "1D" && activeInstrument.exchange.toUpperCase().includes("BSE")) {
-      const rawSymbol = activeInstrument.symbol.trim().toUpperCase();
-      const providerSymbol = rawSymbol.endsWith(".BSE") ? rawSymbol : `${rawSymbol}.BSE`;
-      setPublicDailyCandles([]);
-      setPublicDailyMeta(null);
-      setPublicDailyError("");
-      void api<{ candles: Candle[]; source: string; sourceSymbol: string; receivedAt: number; latency: string }>(
-        `/api/public/daily-candles?symbol=${encodeURIComponent(providerSymbol)}`,
-        { signal: controller.signal },
-      ).then((result) => {
-        if (controller.signal.aborted) return;
-        setPublicDailyCandles(result.candles);
-        setPublicDailyMeta({ source: result.source, sourceSymbol: result.sourceSymbol, receivedAt: result.receivedAt, latency: result.latency });
-      }).catch((error: unknown) => {
-        if (!controller.signal.aborted) setPublicDailyError(error instanceof Error ? error.message : "Could not load public daily history.");
-      }).finally(() => {
-        if (!controller.signal.aborted) setHistoryLoading(false);
-      });
-      return () => controller.abort();
-    }
-    setPublicDailyCandles([]);
-    setPublicDailyMeta(null);
-    setPublicDailyError("");
-    if (!status?.upstoxConnected) {
-      setHistoryLoading(false);
-      setCandles([]);
-      return () => controller.abort();
-    }
-    const params = new URLSearchParams({ instrumentKey: activeInstrument.instrumentKey, timeframe });
+    const params = new URLSearchParams({
+      instrumentKey: activeInstrument.instrumentKey,
+      timeframe,
+    });
     void api<{ candles: Candle[] }>(`/api/candles?${params}`, { signal: controller.signal })
       .then(({ candles: loaded }) => {
         setCandles(loaded);
@@ -849,18 +814,7 @@ function App() {
         if (!controller.signal.aborted) setHistoryLoading(false);
       });
     return () => controller.abort();
-  }, [activeInstrument, timeframe, status?.upstoxConnected]);
-
-  useEffect(() => {
-    if (!status?.upstoxConnected || !activeInstrument) {
-      setMultiTimeframeCandles({});
-      return;
-    }
-    const controller = new AbortController();
-    const load = async () => {
-      try {
-        const timeframes: Timeframe[] = ["5m", "15m", "1h"];
-        const results = await Promise.all(timeframes.map(async (requestedTimeframe) => {
+  }, [activeInstrument, timeframe, status?.upstoxConnected]); const results = await Promise.all(timeframes.map(async (requestedTimeframe) => {
           const params = new URLSearchParams({
             instrumentKey: activeInstrument.instrumentKey,
             timeframe: requestedTimeframe,
@@ -1705,8 +1659,8 @@ function App() {
             <div className="dashboard-grid">
               <section className="panel chart-panel">
                 <div className="panel-head"><div><h3>Price action</h3><span className="panel-subtitle">{usesPublicDailyHistory ? `${publicDailyMeta?.source ?? "Public provider"} · end-of-day historical · no live ticks` : "Upstox candles · tick-updated when streaming is active"} {!usesPublicDailyHistory && <><i className={`pulse-dot ${feedStatus === "connected" ? "pulse-live" : ""}`} /> {feedStatus}</>}</span></div><div className="timeframes">{timeframes.map((frame) => <button key={frame} className={timeframe === frame ? "active" : ""} onClick={() => setTimeframe(frame)}>{frame}</button>)}</div></div>
-                {historyLoading ? <div className="chart-empty">Loading {usesPublicDailyHistory ? "public end-of-day" : "Upstox"} historical candles…</div> : publicDailyError && usesPublicDailyHistory ? <div className="chart-empty">{publicDailyError}</div> : chartCandles.length > 0 ? <PriceChart candles={chartCandles} timeframe={timeframe} smartMoney={chartSmartMoney} source={usesPublicDailyHistory ? "Alpha Vantage" : "Upstox"} /> : <div className="chart-empty">{usesPublicDailyHistory ? "No public daily history is available for this BSE instrument." : status.upstoxConnected ? "No historical candles are available for this instrument and timeframe." : "Connect Upstox to load real historical candles."}</div>}
-                <div className="chart-legend"><span><i className="legend-green" /> Bullish</span><span><i className="legend-red" /> Bearish</span><span><i className="legend-line support" /> Observed low</span><span><i className="legend-line smc-zone" /> Smart-money zones / events</span><span className="chart-period">{timeframe} · {chartCandles.length} candles · {usesPublicDailyHistory ? `${publicDailyMeta?.sourceSymbol ?? "BSE symbol"} · EOD` : "Upstox"}</span></div>
+                {historyLoading ? <div className="chart-empty">Loading historical candles from Upstox…</div> : candles.length > 0 ? <PriceChart candles={candles} timeframe={timeframe} smartMoney={smartMoney} /> : <div className="chart-empty">{status.upstoxConnected ? "No historical candles are available for this instrument and timeframe." : "Connect Upstox to load real historical candles."}</div>}
+                <div className="chart-legend"><span><i className="legend-green" /> Bullish</span><span><i className="legend-red" /> Bearish</span><span><i className="legend-line support" /> Observed low</span><span><i className="legend-line smc-zone" /> Smart-money zones / events</span><span className="chart-period">{timeframe} · {candles.length} provider candles</span></div>
               </section>
               <section className="panel signal-panel">
                 <div className="panel-head"><div><h3>Setup monitor</h3><span className="panel-subtitle">Market measurements only · no guaranteed predictions</span></div><span className="tag-neutral">ANALYSIS</span></div>
@@ -1878,7 +1832,7 @@ function OptionLegCell({ leg, format }: { leg: OptionLeg | null; format: (value:
   </span>;
 }
 
-function PriceChart({ candles, timeframe, smartMoney, source = "Upstox" }: { candles: Candle[]; timeframe: Timeframe; smartMoney: SmartMoneySnapshot; source?: string }) {
+function PriceChart({ candles, timeframe, smartMoney }: { candles: Candle[]; timeframe: Timeframe; smartMoney: SmartMoneySnapshot }) {
   const width = 840;
   const height = 265;
   const top = 14;
@@ -1890,7 +1844,7 @@ function PriceChart({ candles, timeframe, smartMoney, source = "Upstox" }: { can
   const candleWidth = Math.max(2, Math.min(7, 780 / candles.length - 2));
   const gap = (width - 30) / candles.length;
   const maxVolume = Math.max(1, ...candles.map((candle) => candle.volume));
-  return <div className="chart-wrap"><svg className="price-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${source} ${timeframe} candlestick chart`}>
+  return <div className="chart-wrap"><svg className="price-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Upstox ${timeframe} candlestick chart`}>
     {[0, 1, 2, 3].map((line) => <g key={line}><line x1="0" x2={width} y1={top + line * 62} y2={top + line * 62} stroke="#202a36" strokeDasharray="3 5" /><text x={width - 2} y={top + line * 62 - 5} textAnchor="end">{fmtPrice(max - range * line / 3)}</text></g>)}
     {candles.map((candle, index) => {
       const x = 12 + index * gap;
