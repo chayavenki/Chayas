@@ -36,6 +36,7 @@ import {
 import { evaluateTradeGate } from "./agents/tradeDecision";
 import { analyzeOptionChain } from "./agents/derivativesIntelligence";
 import { evaluateMultiTimeframeConfirmation } from "./agents/multiTimeframeConfirmation";
+import { analyzeSmartMoney, type SmartMoneySnapshot } from "./agents/smartMoneyConcepts";
 import { BacktestingPanel } from "./BacktestingPanel";
 import { OptionBacktestingPanel } from "./OptionBacktestingPanel";
 
@@ -303,6 +304,7 @@ function App() {
   const dailyGatePass = riskConfigured && realizedLoss + openRisk + plannedRisk <= Number(dailyLimit);
   const quoteFresh = quote !== null && Date.now() - quote.receivedAt < 60_000;
   const multiTimeframe = evaluateMultiTimeframeConfirmation(multiTimeframeCandles);
+  const smartMoney = useMemo(() => analyzeSmartMoney(candles), [candles]);
   const tradeGate = evaluateTradeGate(agentAnalysis, modelSnapshot, Date.now(), multiTimeframe);
   const gates = [
     { label: "5m / 15m / 1h alignment", pass: multiTimeframe.allowed, note: multiTimeframe.allowed ? `All timeframes confirm ${multiTimeframe.bias}` : [...multiTimeframe.reasons, ...multiTimeframe.findings.map((item) => `${item.timeframe}: ${item.detail}`)].join(" ") },
@@ -1667,7 +1669,7 @@ function App() {
             <div className="dashboard-grid">
               <section className="panel chart-panel">
                 <div className="panel-head"><div><h3>Price action</h3><span className="panel-subtitle">Upstox candles · tick-updated when streaming is active <i className={`pulse-dot ${feedStatus === "connected" ? "pulse-live" : ""}`} /> {feedStatus}</span></div><div className="timeframes">{timeframes.map((frame) => <button key={frame} className={timeframe === frame ? "active" : ""} onClick={() => setTimeframe(frame)}>{frame}</button>)}</div></div>
-                {historyLoading ? <div className="chart-empty">Loading historical candles from Upstox…</div> : candles.length > 0 ? <PriceChart candles={candles} timeframe={timeframe} /> : <div className="chart-empty">{status.upstoxConnected ? "No historical candles are available for this instrument and timeframe." : "Connect Upstox to load real historical candles."}</div>}
+                {historyLoading ? <div className="chart-empty">Loading historical candles from Upstox…</div> : candles.length > 0 ? <PriceChart candles={candles} timeframe={timeframe} smartMoney={smartMoney} /> : <div className="chart-empty">{status.upstoxConnected ? "No historical candles are available for this instrument and timeframe." : "Connect Upstox to load real historical candles."}</div>}
                 <div className="chart-legend"><span><i className="legend-green" /> Bullish</span><span><i className="legend-red" /> Bearish</span><span><i className="legend-line support" /> Observed low</span><span className="chart-period">{timeframe} · {candles.length} provider candles</span></div>
               </section>
               <section className="panel signal-panel">
@@ -1840,7 +1842,7 @@ function OptionLegCell({ leg, format }: { leg: OptionLeg | null; format: (value:
   </span>;
 }
 
-function PriceChart({ candles, timeframe }: { candles: Candle[]; timeframe: Timeframe }) {
+function PriceChart({ candles, timeframe, smartMoney }: { candles: Candle[]; timeframe: Timeframe; smartMoney: SmartMoneySnapshot }) {
   const width = 840;
   const height = 265;
   const top = 14;
@@ -1857,11 +1859,29 @@ function PriceChart({ candles, timeframe }: { candles: Candle[]; timeframe: Time
     {candles.map((candle, index) => {
       const x = 12 + index * gap;
       const bullish = candle.close >= candle.open;
-      const color = bullish ? "#36b38a" : "#df6573";
+      const color = bullish ? "#087443" : "#b42318";
       const candleY = Math.min(y(candle.open), y(candle.close));
       const candleHeight = Math.max(2, Math.abs(y(candle.open) - y(candle.close)));
       const volumeHeight = (candle.volume / maxVolume) * 27;
       return <g key={`${candle.time}-${index}`}><line x1={x + candleWidth / 2} x2={x + candleWidth / 2} y1={y(candle.high)} y2={y(candle.low)} stroke={color} strokeWidth="1.25" /><rect x={x} y={candleY} width={candleWidth} height={candleHeight} fill={color} rx="1" /><rect x={x} y={233 - volumeHeight} width={candleWidth} height={volumeHeight} fill={color} opacity=".35" /></g>;
+    })}
+    {smartMoney.evidence.filter((item) => item.zone && item.candleTime !== undefined).map((item) => {
+      const index = candles.findIndex((candle) => candle.time === item.candleTime);
+      if (index < 0 || !item.zone) return null;
+      const x = 12 + index * gap;
+      const color = item.direction === "bullish" ? "#087443" : item.direction === "bearish" ? "#b42318" : "#475569";
+      const topY = y(item.zone.high);
+      const bottomY = y(item.zone.low);
+      return <g key={`${item.id}-${item.candleTime}`}><rect x={x} y={topY} width={Math.max(2, width - x - 12)} height={Math.max(2, bottomY - topY)} fill={color} fillOpacity=".12" stroke={color} strokeDasharray="4 3" strokeWidth="1" /><title>{item.label}: {item.detail}</title></g>;
+    })}
+    {smartMoney.evidence.filter((item) => item.candleTime !== undefined && !item.zone && item.state === "confirmed").map((item) => {
+      const index = candles.findIndex((candle) => candle.time === item.candleTime);
+      if (index < 0) return null;
+      const candle = candles[index];
+      const x = 12 + index * gap + candleWidth / 2;
+      const markerY = item.direction === "bullish" ? y(candle.low) + 8 : y(candle.high) - 8;
+      const color = item.direction === "bullish" ? "#087443" : "#b42318";
+      return <g key={`${item.id}-${item.candleTime}`}><circle cx={x} cy={markerY} r="4" fill={color} stroke="#fff" strokeWidth="1" /><title>{item.label}: {item.detail}</title></g>;
     })}
     <text x="0" y="259">{candles.length > 1 ? formatTime(candles[0].time) : "—"}</text><text x={width} y="259" textAnchor="end">{candles.length > 0 ? formatTime(candles[candles.length - 1].time) : "—"} IST</text>
   </svg></div>;
