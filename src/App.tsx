@@ -1788,7 +1788,7 @@ function MarketAgentsPanel({ analysis }: { analysis: AgentAnalysis | null }) {
   return <section className="agent-panel" aria-label="Live market analysis agents">
     <div className="agent-panel-heading">
       <b>Live analysis agents</b>
-      <span>{analysis ? `${analysis.agents.length}/7 agents · ${formatTime(analysis.updatedAt)} IST` : "Waiting for a live tick"}</span>
+      <span>{analysis ? `${analysis.agents.length}/8 agents · ${formatTime(analysis.updatedAt)} IST` : "Waiting for a live tick"}</span>
     </div>
     <div className="agent-consensus">
       <span className={`agent-bias ${consensus?.bias ?? "neutral"}`}>{consensus?.status === "warming" ? "WARMING" : (consensus?.bias ?? "neutral").toUpperCase()}</span>
@@ -1802,7 +1802,7 @@ function MarketAgentsPanel({ analysis }: { analysis: AgentAnalysis | null }) {
           <span className={`agent-bias ${agent.bias}`}>{agent.status === "unavailable" ? "N/A" : agent.bias.toUpperCase()}</span>
         </div>
       ))}
-      {!analysis?.agents.length && <small className="agent-waiting">Agent tasks: candle trend · price structure · volume · provider OI · model comparison · data quality.</small>}
+      {!analysis?.agents.length && <small className="agent-waiting">Agent tasks: candle trend · price structure · volume · technical indicators · order blocks · liquidity sweeps · displacement · IFVG · IRL FVG · MSS · BOS · provider OI · model comparison · data quality.</small>}
     </div>
     <small className="model-disclaimer">Agents report measurements and disagreement. Consensus is not a trade signal or a guarantee.</small>
   </section>;
