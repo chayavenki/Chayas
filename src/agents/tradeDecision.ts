@@ -8,7 +8,7 @@ export interface TradeGateResult {
   reasons: string[];
 }
 
-const REQUIRED_AGENTS = ["trend", "structure", "volume", "technical", "model", "data-quality"];
+const REQUIRED_AGENTS = ["trend", "structure", "volume", "technical", "smart-money", "model", "data-quality"];
 
 export function evaluateTradeGate(
   analysis: AgentAnalysis | null,
@@ -48,7 +48,7 @@ export function evaluateTradeGate(
   }
   const directionalAgents = core.filter((agent) => agent.id !== "data-quality");
   if (directionalAgents.some((agent) => agent.bias !== directionalBias)) {
-    reasons.push("Trend, structure, volume and model agents do not all agree.");
+    reasons.push("Trend, structure, volume, technical, smart-money and model agents do not all agree.");
   }
   if (analysis.consensus.status !== "ready" || analysis.consensus.bias !== directionalBias) {
     reasons.push("Coordinator consensus does not confirm the same direction.");
