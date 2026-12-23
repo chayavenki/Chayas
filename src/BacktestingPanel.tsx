@@ -77,6 +77,7 @@ export function BacktestingPanel({ instrumentKey, symbol, connected, defaultTime
         <label>Fee per side (bps)<input type="number" min="0" step="0.5" value={config.feeBpsPerSide} onChange={(event) => update("feeBpsPerSide", Number(event.target.value))} /></label>
         <label>Slippage per side (bps)<input type="number" min="0" step="0.5" value={config.slippageBpsPerSide} onChange={(event) => update("slippageBpsPerSide", Number(event.target.value))} /></label>
         <label>Position fraction<input type="number" min="0.01" max="1" step="0.05" value={config.positionFraction} onChange={(event) => update("positionFraction", Number(event.target.value))} /></label>
+        <label>Quantity step<input type="number" min="1" step="1" value={config.quantityStep} onChange={(event) => update("quantityStep", Math.max(1, Math.floor(Number(event.target.value) || 1)))} /></label>
         <label className="backtest-check"><input type="checkbox" checked={config.allowShort} onChange={(event) => update("allowShort", event.target.checked)} /> Allow simulated shorts</label>
       </div>
       <div className="backtest-status">{loading ? "Loading provider history…" : `${candles.length.toLocaleString("en-IN")} candles loaded · ${timeframe}`}</div>
@@ -93,7 +94,7 @@ export function BacktestingPanel({ instrumentKey, symbol, connected, defaultTime
           <div className="metric"><span>MODELED COSTS</span><b>{money(result.totalCosts)}</b></div>
           <div className="metric"><span>MARKET EXPOSURE</span><b>{result.exposurePercent.toFixed(1)}%</b></div>
         </div>
-        <div className="backtest-subline">Final simulated capital: <b>{money(result.finalCapital)}</b> · Average trade: <b>{money(result.averageTradePnl)}</b></div>
+        <div className="backtest-subline">Quantity step: <b>{config.quantityStep}</b> units · Final simulated capital: <b>{money(result.finalCapital)}</b> · Average trade: <b>{money(result.averageTradePnl)}</b></div>
         {result.trades.length > 0 ? <div className="backtest-table-wrap"><table className="backtest-table"><thead><tr><th>Side</th><th>Entry</th><th>Exit</th><th>Entry price</th><th>Exit price</th><th>Net P&amp;L</th></tr></thead><tbody>{result.trades.slice(-30).reverse().map((trade, index) => <tr key={`${trade.entryTime}-${index}`}><td>{trade.side}</td><td>{new Date(trade.entryTime).toLocaleString("en-IN")}</td><td>{new Date(trade.exitTime).toLocaleString("en-IN")}</td><td>{money(trade.entryPrice)}</td><td>{money(trade.exitPrice)}</td><td className={trade.netPnl >= 0 ? "positive" : "negative"}>{money(trade.netPnl)}</td></tr>)}</tbody></table><div className="microcopy">Showing the latest 30 of {result.trades.length} simulated trades.</div></div> : <div className="empty-positions">No EMA crossover trades occurred in the loaded history.</div>}
       </>}
       <ul className="backtest-notes">{(result.status === "ready" ? result.notes : ["Results are not available until enough valid candles are loaded."]).map((note) => <li key={note}>{note}</li>)}</ul>
