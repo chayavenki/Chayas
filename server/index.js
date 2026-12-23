@@ -1138,6 +1138,33 @@ async function serveApi(request, response, url) {
     }
     return sendJson(response, 200, { updated: true, uid, status: decision === "approve" ? "approved" : "denied" });
   }
+  if (url.pathname === "/api/paper-state" && ["GET", "PUT"].includes(request.method)) {
+    if (!hasAppAccess(request, response)) return;
+    const session = getAppSession(request);
+    if (!session) return sendJson(response, 401, { error: "Account session expired. Sign in again." });
+    const userId = createHash("sha256").update(session.uid).digest("hex");
+    const document = firestore().collection("accounts").doc(userId).collection("paperTrading").doc("current");
+    if (request.method === "GET") {
+      try {
+        const saved = await document.get();
+        return sendJson(response, 200, { state: saved.exists ? saved.get("state") : null });
+      } catch (error) {
+        console.error("Could not load paper trading state:", error.message);
+        return sendJson(response, 503, { error: "Persistent paper trading storage is unavailable. Check Firestore setup and service permissions." });
+      }
+    }
+    const body = await readJsonBody(request, 1024 * 1024);
+    if (!isPaperTradingState(body.state)) {
+      return sendJson(response, 400, { error: "Paper trading state has an invalid shape." });
+    }
+    try {
+      await document.set({ state: body.state, updatedAt: FieldValue.serverTimestamp() });
+      return sendJson(response, 200, { saved: true });
+    } catch (error) {
+      console.error("Could not save paper trading state:", error.message);
+      return sendJson(response, 503, { error: "Persistent paper trading storage is unavailable. Check Firestore setup and service permissions." });
+    }
+  }
   if (url.pathname === "/api/logout" && request.method === "POST") {
     const uid = getAppSession(request)?.uid;
     clearCookie(response, appCookie);
@@ -1487,6 +1514,33 @@ function isSavedModelState(value, instrumentKey) {
       && Number.isFinite(sample.time)
       && isFiniteArray(sample.features, 4)
       && (sample.label === 0 || sample.label === 1)));
+}
+
+function isPaperPosition(value) {
+  return Boolean(value && typeof value === "object"
+    && typeof value.instrumentKey === "string" && value.instrumentKey.length <= 200
+    && typeof value.symbol === "string" && value.symbol.length <= 80
+    && value.side === "LONG"
+    && ["entry", "stop", "target", "risk"].every((key) => Number.isFinite(value[key]) && value[key] >= 0)
+    && Number.isSafeInteger(value.quantity) && value.quantity > 0
+    && typeof value.automatic === "boolean"
+    && Number.isSafeInteger(value.openedAt) && value.openedAt > 0);
+}
+function isClosedPaperTrade(value) {
+  return isPaperPosition(value)
+    && Number.isFinite(value.exit) && value.exit >= 0
+    && Number.isFinite(value.pnl)
+    && Number.isSafeInteger(value.closedAt) && value.closedAt > 0
+    && ["manual", "stop", "target"].includes(value.reason);
+}
+function isPaperTradingState(value) {
+  return Boolean(value && typeof value === "object"
+    && typeof value.tradeDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.tradeDate)
+    && Array.isArray(value.positions) && value.positions.length <= 500
+    && value.positions.every(isPaperPosition)
+    && Number.isFinite(value.realizedLoss) && value.realizedLoss >= 0
+    && Array.isArray(value.history) && value.history.length <= 5000
+    && value.history.every(isClosedPaperTrade));
 }
 
 function isAllowedOrigin(request) {
