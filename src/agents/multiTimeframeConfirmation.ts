@@ -20,8 +20,11 @@ export interface MultiTimeframeConfirmation {
 }
 
 function timeframeBias(candles: readonly Candle[], timeframe: Timeframe): TimeframeFinding {
-  // The newest provider candle may still be forming; exclude it from confirmation.
-  const completed = candles.slice(0, -1);
+  // Normalize provider ordering, then exclude the newest candle because it may still be forming.
+  const ordered = [...candles].filter((candle) => Number.isFinite(candle.time)
+    && Number.isFinite(candle.close) && candle.close > 0)
+    .sort((a, b) => a.time - b.time);
+  const completed = ordered.slice(0, -1);
   const closes = completed.map((candle) => candle.close);
   const fast = ema(closes, 9);
   const slow = ema(closes, 21);
@@ -62,6 +65,7 @@ export function evaluateMultiTimeframeConfirmation(
   } else if (biases.size !== 1 || ready[0]?.bias === "neutral") {
     reasons.push("5-minute, 15-minute and 1-hour trends do not all agree directionally.");
   }
-  const bias = reasons.length === 0 ? ready[0].bias : "neutral";
+  const agreedBias = ready[0]?.bias ?? "neutral";
+  const bias = reasons.length === 0 ? agreedBias : "neutral";
   return { allowed: reasons.length === 0, bias, findings, reasons };
 }
