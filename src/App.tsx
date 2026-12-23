@@ -1426,7 +1426,7 @@ function App() {
     );
   }
 
-  const currentPageTitle = page === "home" ? "Overview" : page === "equity" ? "Equity Indices" : page === "stocks" ? "Index Stocks" : "Commodities";
+  const currentPageTitle = page === "home" ? "Overview" : page === "equity" ? "Equity Indices" : page === "stocks" ? "Stocks" : "Commodities";
   const liveBadge = status.upstoxConnected && feedStatus === "connected" ? "LIVE · UPSTOX" : status.upstoxConnected ? "UPSTOX · CONNECTING" : "NOT CONNECTED";
   const canOpenOptions = currentGroup !== "commodity";
 
@@ -1438,7 +1438,7 @@ function App() {
         <nav className="main-nav" aria-label="Main navigation">
           <NavButton active={page === "home"} icon="⌂" label="Home" onClick={() => choosePage("home")} />
           <NavButton active={page === "equity"} icon="◫" label="Equity" onClick={() => choosePage("equity")} />
-          <NavButton active={page === "stocks"} icon="▤" label="Index Stocks" onClick={() => choosePage("stocks")} />
+          <NavButton active={page === "stocks"} icon="▤" label="Stocks" onClick={() => choosePage("stocks")} />
           <NavButton active={page === "commodity"} icon="◇" label="Commodity" onClick={() => choosePage("commodity")} />
         </nav>
         <div className="side-market-title"><span>INDEX WATCH</span></div>
@@ -1883,13 +1883,27 @@ function OptionChainModal({
   const atTheMoneyStrike = visibleRows.length > 0 && price !== null
     ? visibleRows.reduce((nearest, item) => Math.abs(item.strike - price) < Math.abs(nearest.strike - price) ? item : nearest).strike
     : null;
+  const totalCallOi = visibleRows.reduce((total, row) => total + (row.call?.oi ?? 0), 0);
+  const totalPutOi = visibleRows.reduce((total, row) => total + (row.put?.oi ?? 0), 0);
+  const putCallRatio = totalCallOi > 0 ? totalPutOi / totalCallOi : null;
+  const strongestCallOi = visibleRows.filter((row) => row.call?.oi !== null && row.call?.oi !== undefined)
+    .reduce<OptionStrike | null>((best, row) => !best || (row.call?.oi ?? 0) > (best.call?.oi ?? 0) ? row : best, null);
+  const strongestPutOi = visibleRows.filter((row) => row.put?.oi !== null && row.put?.oi !== undefined)
+    .reduce<OptionStrike | null>((best, row) => !best || (row.put?.oi ?? 0) > (best.put?.oi ?? 0) ? row : best, null);
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal option-modal" role="dialog" aria-modal="true" aria-labelledby="chain-title">
     <div className="modal-head"><div><h2 id="chain-title">Upstox option chain · {instrument.symbol}</h2><p>Provider strikes within ±₹500 of the latest underlying quote.</p></div><button className="icon-button" onClick={onClose} aria-label="Close option chain">×</button></div>
     <div className="chain-controls"><label>Expiry<select value={expiry} onChange={(event) => onExpiryChange(event.target.value)}>{expiries.map((date) => <option value={date} key={date}>{date}</option>)}</select></label><span>Underlying <b>{price === null ? "—" : `₹${fmtPrice(price)}`}</b></span></div>
     {error && <div className="page-error">{error}</div>}
+    {!loading && !error && visibleRows.length > 0 && <div className="quote-stats">
+      <Stat label="TOTAL CALL OI" value={fmtCompact(totalCallOi)} />
+      <Stat label="TOTAL PUT OI" value={fmtCompact(totalPutOi)} />
+      <Stat label="PUT / CALL OI" value={putCallRatio === null ? "—" : putCallRatio.toFixed(2)} />
+      <Stat label="HIGHEST CALL OI" value={strongestCallOi ? fmtPrice(strongestCallOi.strike) : "—"} />
+      <Stat label="HIGHEST PUT OI" value={strongestPutOi ? fmtPrice(strongestPutOi.strike) : "—"} />
+    </div>}
     {loading ? <div className="chart-empty">Loading option-chain data from Upstox…</div> : <div className="chain-table"><div className="chain-row chain-labels"><span>CALL OI</span><span>CALL LTP / GREEKS</span><span>STRIKE</span><span>PUT LTP / GREEKS</span><span>PUT OI</span></div>{visibleRows.map((row) => <div className={`chain-row ${row.strike === atTheMoneyStrike ? "atm" : ""}`} key={`${row.expiry}-${row.strike}`}><span>{value(row.call?.oi ?? null, true)}</span><OptionLegCell leg={row.call} format={value} /><b>{fmtPrice(row.strike)}</b><OptionLegCell leg={row.put} format={value} /><span>{value(row.put?.oi ?? null, true)}</span></div>)}</div>}
     {!loading && !error && visibleRows.length === 0 && <div className="chart-empty">No provider strikes are available in this range. The selected underlying may not support this option-chain endpoint.</div>}
-    <div className="modal-foot">Greeks and market depth appear only when returned by the Upstox option-chain API. This is data display, not a trade recommendation.</div>
+    <div className="modal-foot">Open-interest concentration can help identify observed positioning: the highest call-OI strike is a call-side concentration level and the highest put-OI strike is a put-side concentration level. OI alone does not establish direction or a trade recommendation. Stock option availability depends on the selected NSE/BSE underlying and Upstox permissions.</div>
   </section></div>;
 }
 
