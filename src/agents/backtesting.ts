@@ -141,6 +141,10 @@ export function runEmaBacktest(
     const costs = fees + slippage;
     const netPnl = grossPnl - costs;
     capital += netPnl;
+    // Capture gap-related drawdown at the actual next-open execution price,
+    // rather than waiting for the following candle close.
+    peak = Math.max(peak, capital);
+    if (peak > 0) maxDrawdown = Math.max(maxDrawdown, (peak - capital) / peak * 100);
     trades.push({
       side: position.side, quantity: position.quantity, entryTime: position.entryTime, exitTime: bar.time,
       entryPrice: position.entryPrice, exitPrice, grossPnl, fees, slippage, costs, netPnl,
