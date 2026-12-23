@@ -130,3 +130,27 @@ Do not commit your real API key or paste it into source files, browser configura
 - This is online fitting, not an out-of-sample backtest. The models exclude fees and slippage and do not submit orders or override paper-trading risk gates.
 - Market structure, OI, Greeks, volume, and option-chain details appear only when the corresponding Upstox endpoints supply those values. Unsupported social/news sentiment and index constituent weights are not fabricated.
 - Paper positions and risk inputs remain browser-local. There is no live order API in this build. No accuracy, return, or target hit rate is guaranteed.
+
+
+## Automated GitHub Actions deployment
+
+The workflow at `.github/workflows/deploy-cloud-run.yml` deploys on pushes to `main` and can also be started manually from the repository's **Actions** tab. It uses GitHub OIDC with Google Workload Identity Federation; do not create or upload a service-account JSON key.
+
+For project `chayas-518219`, configure the following in **GitHub → Settings → Secrets and variables → Actions**:
+
+Repository variables:
+- `GCP_PROJECT_ID` = `chayas-518219`
+- `FIREBASE_PROJECT_ID` = `chayas-518219` (if this is the same Firebase project)
+- `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_APP_ID` = the Firebase web app's public configuration
+- `TWILIO_ACCOUNT_SID`, `TWILIO_FROM_NUMBER`, `RESEND_FROM_EMAIL` = configured provider identifiers/sender
+
+Repository secrets:
+- `GCP_WORKLOAD_IDENTITY_PROVIDER` = full Workload Identity Provider resource name
+- `GCP_DEPLOY_SERVICE_ACCOUNT` = email of the deployer service account
+- `GCP_RUNTIME_SERVICE_ACCOUNT` = email of the Cloud Run runtime service account
+
+In Google Cloud Console, select project `chayas-518219`, enable Cloud Run, Cloud Build, Artifact Registry, Secret Manager, IAM Service Account Credentials, and Firestore APIs. Create a Workload Identity Pool and OIDC provider for GitHub Actions. Restrict the provider's attribute condition to this exact repository, `chayavenki/Chayas`, and map the GitHub repository attribute. Allow that repository's GitHub Actions identity to impersonate the deployer service account with `roles/iam.workloadIdentityUser`. Give the deployer service account the Cloud Run deployment permissions, Cloud Build permissions, Artifact Registry permissions, and `roles/iam.serviceAccountUser` on the runtime service account. Avoid granting project Owner.
+
+Create a dedicated runtime service account and grant it `roles/datastore.user`, access to each referenced Secret Manager secret, and (for Firebase Admin custom-token signing) `roles/iam.serviceAccountTokenCreator` on itself. Create the Secret Manager secrets named `pulseoptimus-prime-session-secret`, `pulseoptimus-daily-token-job-secret`, `twilio-auth-token`, and `resend-api-key` and add their values through the Google Cloud Console's secret-value interface. Add `gemini-api-key` and Upstox client secrets if those features are required; the workflow can be extended to mount those optional secrets once their names and intended configuration are confirmed.
+
+After all GitHub variables/secrets, IAM bindings, APIs, Firestore database, and Secret Manager values are in place, merge the deployment workflow PR. A push to `main` will start the deployment. The first deployment may need additional Cloud Build service-agent permissions depending on the project's existing setup. Check the Actions run log and Cloud Run service details for the actual deployment URL and status. This workflow does not claim the `.ai.studio` custom URL; that domain must be separately claimed/configured in Google AI Studio or mapped as a Cloud Run custom domain.
