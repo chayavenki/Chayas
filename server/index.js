@@ -660,6 +660,95 @@ function parseQuote(instrumentKey, data) {
   };
 }
 
+
+async function buildStockScreener(token) {
+  const master = await fetchInstrumentMaster();
+  const now = Date.now();
+  const equityByKey = new Map(master
+    .filter((row) => row.segment === "NSE_EQ" && row.instrument_type === "EQ")
+    .map((row) => [row.instrument_key, row]));
+  const optionRows = master.filter((row) => row.segment === "NSE_FO"
+    && ["OPTSTK", "OPTIDX"].includes(row.instrument_type)
+    && row.underlying_key && equityByKey.has(row.underlying_key)
+    && Number(row.expiry) > now);
+  const underlyings = [...new Set(optionRows
+    .filter((row) => row.instrument_type === "OPTSTK")
+    .map((row) => row.underlying_key))];
+  if (underlyings.length === 0) return { candidates: [], scanned: 0, source: "Upstox NSE cash quotes + stock option chains" };
+  const quoteMap = new Map();
+  for (let offset = 0; offset < underlyings.length; offset += 500) {
+    const batch = underlyings.slice(offset, offset + 500);
+    const query = new URLSearchParams({ instrument_key: batch.join(",") });
+    const result = await upstoxJson(`/v3/market-quote/quotes?${query}`, token);
+    for (const [key, value] of Object.entries(result.data ?? {})) {
+      const instrumentKey = value.instrument_token ?? key.replace(":", "|");
+      const quote = parseQuote(instrumentKey, value);
+      if (quote) quoteMap.set(instrumentKey, quote);
+    }
+  }
+  const ranked = [...quoteMap.values()].map((quote) => {
+    const row = equityByKey.get(quote.instrumentKey);
+    const pct = quote.previousClose && quote.previousClose > 0
+      ? (quote.lastPrice - quote.previousClose) / quote.previousClose * 100 : null;
+    return {
+      instrumentKey: quote.instrumentKey,
+      symbol: row?.trading_symbol ?? quote.instrumentKey,
+      name: row?.name ?? row?.short_name ?? row?.trading_symbol ?? quote.instrumentKey,
+      lastPrice: quote.lastPrice,
+      changePercent: pct,
+      volume: quote.volume,
+    };
+  }).filter((item) => item.changePercent !== null)
+    .sort((a, b) => Math.abs(b.changePercent) - Math.abs(a.changePercent))
+    .slice(0, 12);
+  const expiryByUnderlying = new Map();
+  for (const row of optionRows) {
+    const previous = expiryByUnderlying.get(row.underlying_key);
+    if (!previous || Number(row.expiry) < Number(previous.expiry)) {
+      expiryByUnderlying.set(row.underlying_key, row);
+    }
+  }
+  let cursor = 0;
+  const candidates = new Array(ranked.length);
+  const workers = Array.from({ length: Math.min(4, ranked.length) }, async () => {
+    while (cursor < ranked.length) {
+      const index = cursor++;
+      const item = ranked[index];
+      const expiryRow = expiryByUnderlying.get(item.instrumentKey);
+      let callOi = null;
+      let putOi = null;
+      let pcr = null;
+      let maxCallOiStrike = null;
+      let maxPutOiStrike = null;
+      if (expiryRow) {
+        try {
+          const expiry = new Date(Number(expiryRow.expiry)).toISOString().slice(0, 10);
+          const params = new URLSearchParams({ instrument_key: item.instrumentKey, expiry_date: expiry });
+          const chain = await upstoxJson(`/v2/option/chain?${params}`, token);
+          const rows = chain.data ?? [];
+          callOi = rows.reduce((sum, row) => sum + (finiteOrNull(row.call_options?.market_data?.oi) ?? 0), 0);
+          putOi = rows.reduce((sum, row) => sum + (finiteOrNull(row.put_options?.market_data?.oi) ?? 0), 0);
+          pcr = callOi > 0 ? putOi / callOi : null;
+          const callMax = rows.reduce((best, row) => (finiteOrNull(row.call_options?.market_data?.oi) ?? 0) > (finiteOrNull(best?.call_options?.market_data?.oi) ?? 0) ? row : best, null);
+          const putMax = rows.reduce((best, row) => (finiteOrNull(row.put_options?.market_data?.oi) ?? 0) > (finiteOrNull(best?.put_options?.market_data?.oi) ?? 0) ? row : best, null);
+          maxCallOiStrike = callMax ? finiteOrNull(callMax.strike_price) : null;
+          maxPutOiStrike = putMax ? finiteOrNull(putMax.strike_price) : null;
+        } catch {
+          // Keep the cash-equity quote visible when an individual option chain is unavailable.
+        }
+      }
+      candidates[index] = { ...item, expiry: expiryRow ? new Date(Number(expiryRow.expiry)).toISOString().slice(0, 10) : null, callOi, putOi, pcr, maxCallOiStrike, maxPutOiStrike };
+    }
+  });
+  await Promise.all(workers);
+  return {
+    candidates,
+    scanned: quoteMap.size,
+    source: "Upstox NSE cash-equity quotes and nearest-expiry stock option chains",
+    generatedAt: Date.now(),
+  };
+}
+
 async function serveApi(request, response, url) {
   if (url.pathname === "/api/health" && request.method === "GET") {
     return sendJson(response, 200, { ok: true, service: "chayas" });
@@ -1374,6 +1463,14 @@ async function serveApi(request, response, url) {
     const query = url.searchParams.get("q") ?? "";
     const instruments = await getInstrumentCatalog(group, query);
     return sendJson(response, 200, { instruments, source: "Upstox instrument master", updatedAt: instrumentsCacheTime });
+  }
+
+  if (url.pathname === "/api/stock-screener" && request.method === "GET") {
+    if (!hasAppAccess(request, response)) return;
+    const token = decryptToken(request);
+    if (!token) return sendJson(response, 401, { error: "Connect Upstox before running the stock screener." });
+    const result = await buildStockScreener(token);
+    return sendJson(response, 200, result);
   }
   if (url.pathname === "/api/quotes" && request.method === "GET") {
     if (!hasAppAccess(request, response)) return;
