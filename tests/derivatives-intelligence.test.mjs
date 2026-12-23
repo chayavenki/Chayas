@@ -8,7 +8,7 @@ const js = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(js).toString("base64")}`;
-const { analyzeOptionChain } = await import(moduleUrl);
+const { analyzeOptionChain, evaluateOptionReadiness } = await import(moduleUrl);
 
 const now = Date.UTC(2026, 0, 1, 0, 0, 0);
 function leg(side, overrides = {}) {
@@ -77,4 +77,39 @@ test("expired contracts are rejected", () => {
   const result = analyzeOptionChain([expired], "bullish", now);
   assert.equal(result.status, "blocked");
   assert.equal(result.call, null);
+});
+
+test("option shortlist readiness fails closed unless every independent data gate is fresh", () => {
+  const ready = {
+    tradeGateAllowed: true,
+    analysisUpdatedAt: now - 1_000,
+    underlyingQuoteReceivedAt: now - 1_000,
+    chainUpdatedAt: now - 1_000,
+    exchange: "NSE",
+    loading: false,
+    hasError: false,
+    now,
+  };
+  assert.equal(evaluateOptionReadiness(ready).allowed, true);
+  assert.equal(evaluateOptionReadiness({ ...ready, tradeGateAllowed: false }).allowed, false);
+  assert.equal(evaluateOptionReadiness({ ...ready, analysisUpdatedAt: now - 31_000 }).allowed, false);
+  assert.equal(evaluateOptionReadiness({ ...ready, underlyingQuoteReceivedAt: now - 61_000 }).allowed, false);
+  assert.equal(evaluateOptionReadiness({ ...ready, chainUpdatedAt: now - 21_000 }).allowed, false);
+  assert.equal(evaluateOptionReadiness({ ...ready, loading: true }).allowed, false);
+  assert.equal(evaluateOptionReadiness({ ...ready, hasError: true }).allowed, false);
+});
+
+test("MCX option shortlist remains blocked while Greeks are unavailable", () => {
+  const result = evaluateOptionReadiness({
+    tradeGateAllowed: true,
+    analysisUpdatedAt: now,
+    underlyingQuoteReceivedAt: now,
+    chainUpdatedAt: now,
+    exchange: "MCX",
+    loading: false,
+    hasError: false,
+    now,
+  });
+  assert.equal(result.allowed, false);
+  assert.ok(result.reasons.some((reason) => reason.includes("MCX option Greeks")));
 });
