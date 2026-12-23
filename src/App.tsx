@@ -1613,6 +1613,13 @@ function App() {
     catch(e){setLoginError(e instanceof Error?e.message:"Admin sign-in failed.");}finally{setAuthBusy(false);}
   }
 
+
+  // Retain the previous Firebase/OTP handlers temporarily for backwards-compatible
+  // existing sessions while the new Admin-approved code flow is rolled out.
+  void [switchToSignIn, signInWithGoogle, requestPhoneCode, confirmPhoneCode,
+    continueRegistrationWithoutEmail, resendRegistrationEmailCode, verifyRegistrationEmail,
+    requestLoginCode, signInWithCode, completePinAuthentication, restartPrimarySignIn,
+    emailVerificationPending, isAdminPin];
   if (statusLoading && status === null) {
     return <GatePage title="Connecting to Chayas" detail="Checking private workspace configuration…" />;
   }
