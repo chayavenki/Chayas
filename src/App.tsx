@@ -1398,7 +1398,7 @@ function App() {
     const closingPrice = quote?.instrumentKey === position.instrumentKey ? quote.lastPrice : position.entry;
     const pnl = (closingPrice - position.entry) * position.quantity;
     setRealizedLoss((current) => current + Math.max(0, -pnl));
-    setTradeHistory((current) => [...current, { ...position, exit: closingPrice, pnl, closedAt: Date.now(), reason: "manual" }].slice(-5000));
+    setTradeHistory((current) => [...current, { ...position, exit: closingPrice, pnl, closedAt: Date.now(), reason: "manual" as const }].slice(-5000));
     setPositions((current) => current.filter((item) => item.instrumentKey !== position.instrumentKey));
     setMessage(`Paper ${position.symbol} position closed at ${fmtPrice(closingPrice)}.`);
   }
