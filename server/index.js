@@ -757,11 +757,37 @@ async function buildStockScreener(token) {
     }
   });
   await Promise.all(workers);
-  candidates.sort((left, right) => right.totalOi - left.totalOi);
+
+  // Blend relative ranks so large OI values and percentage moves can be compared
+  // without one raw unit dominating the other. Absolute daily move treats sharp
+  // rises and falls as equally notable; the signed move remains visible in the UI.
+  const percentileRank = (value, values) => {
+    if (!Number.isFinite(value) || values.length <= 1) return 0.5;
+    const below = values.filter((candidate) => candidate < value).length;
+    const equal = values.filter((candidate) => candidate === value).length;
+    return (below + Math.max(0, equal - 1) / 2) / (values.length - 1);
+  };
+  const oiValues = candidates.map((item) => item.totalOi).filter(Number.isFinite);
+  const moveValues = candidates
+    .map((item) => item.changePercent === null ? null : Math.abs(item.changePercent))
+    .filter((value) => value !== null && Number.isFinite(value));
+  for (const item of candidates) {
+    const oiStrength = percentileRank(item.totalOi, oiValues);
+    const dailyMove = item.changePercent === null
+      ? 0.5
+      : percentileRank(Math.abs(item.changePercent), moveValues);
+    item.oiStrengthScore = Math.round(oiStrength * 100);
+    item.dailyMoveScore = item.changePercent === null ? null : Math.round(dailyMove * 100);
+    item.combinedScore = Math.round((oiStrength * 0.7 + dailyMove * 0.3) * 1000) / 10;
+  }
+  candidates.sort((left, right) => right.combinedScore - left.combinedScore
+    || right.totalOi - left.totalOi
+    || Math.abs(right.changePercent ?? 0) - Math.abs(left.changePercent ?? 0));
   return {
     candidates: candidates.slice(0, 10),
     scanned,
-    source: "Upstox NSE F&O nearest-expiry option chains; ranked by combined CE + PE open interest",
+    rankingWeights: { openInterest: 70, dailyAbsolutePriceMove: 30 },
+    source: "Upstox NSE F&O nearest-expiry option chains and daily cash-market quote change; composite rank 70% OI / 30% absolute daily move",
     generatedAt: Date.now(),
   };
 }
