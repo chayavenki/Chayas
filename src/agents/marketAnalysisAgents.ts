@@ -1,6 +1,7 @@
 import type { Candle, Quote } from "../market";
 import type { LiveTickModelSnapshot } from "../models/liveTickModels";
 import { technicalSnapshot } from "./technicalIndicators";
+import { analyzeSmartMoney } from "./smartMoneyConcepts";
 
 export type MarketBias = "bullish" | "bearish" | "neutral";
 
@@ -170,6 +171,22 @@ function technicalAgent(context: MarketAgentContext): AgentFinding {
   const bias = bullish ? "bullish" : bearish ? "bearish" : "neutral";
   const detail = `EMA9 ${ema9!.toFixed(2)} / EMA21 ${ema21!.toFixed(2)}; RSI14 ${rsi14!.toFixed(1)}; VWAP ${vwap!.toFixed(2)}; ATR14 ${atr14!.toFixed(2)}; relative volume ${relativeVolume === null ? "unavailable" : relativeVolume.toFixed(2) + "×"}.`;
   return finding(context, "technical", "Technical indicators", "Confirm EMA, RSI, ATR and VWAP alignment", "ready", bias, bias === "neutral" ? 0.2 : 0.65, detail);
+}
+
+
+function smartMoneyAgent(context: MarketAgentContext): AgentFinding {
+  const snapshot = analyzeSmartMoney(context.candles);
+  const details = snapshot.evidence.map((item) => `${item.label}: ${item.state.toUpperCase()} — ${item.detail}`).join(" | ");
+  return finding(
+    context,
+    "smart-money",
+    "Smart-money structure",
+    "Detect order blocks, liquidity sweeps, displacement, IFVG, IRL FVG, MSS and BOS",
+    snapshot.status === "ready" ? "ready" : "warming",
+    snapshot.bias,
+    snapshot.confidence,
+    `${snapshot.detail} ${details}`,
+  );
 }
 
 function dataQualityAgent(context: MarketAgentContext): AgentFinding {
