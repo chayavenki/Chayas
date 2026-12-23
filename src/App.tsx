@@ -1619,7 +1619,7 @@ function App() {
   void [switchToSignIn, signInWithGoogle, requestPhoneCode, confirmPhoneCode,
     continueRegistrationWithoutEmail, resendRegistrationEmailCode, verifyRegistrationEmail,
     requestLoginCode, signInWithCode, completePinAuthentication, restartPrimarySignIn,
-    emailVerificationPending, isAdminPin];
+    emailVerificationPending, isAdminPin, authStage, setAuthStage];
   if (statusLoading && status === null) {
     return <GatePage title="Connecting to Chayas" detail="Checking private workspace configuration…" />;
   }
@@ -1990,17 +1990,6 @@ function PriceChart({ candles, timeframe, smartMoney }: { candles: Candle[]; tim
     <text x="0" y="259">{candles.length > 1 ? formatTime(candles[0].time) : "—"}</text><text x={width} y="259" textAnchor="end">{candles.length > 0 ? formatTime(candles[candles.length - 1].time) : "—"} IST</text>
   </svg></div>;
 }
-
-type PendingRegistration = {
-  uid: string;
-  name: string;
-  email: string | null;
-  emailVerified: boolean;
-  phoneNumber: string | null;
-  phoneVerified: boolean;
-  createdAtMs: number;
-};
-
 
 type PendingRegistration = { uid:string; name:string; email:string|null; phoneNumber:string|null; createdAtMs:number; hasCode?:boolean };
 function AdminAccessPanel() {
