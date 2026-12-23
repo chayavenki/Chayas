@@ -101,6 +101,7 @@ function emptyResult(status: BacktestResult["status"], capital: number, notes: s
 export function runEmaBacktest(
   inputCandles: readonly Candle[],
   config: BacktestConfig = DEFAULT_BACKTEST_CONFIG,
+  options: { tradeStartIndex?: number; excludeNewestCandle?: boolean } = {},
 ): BacktestResult {
   if (!validConfig(config)) {
     return emptyResult("invalid-config", Number.isFinite(config.initialCapital) && config.initialCapital > 0 ? config.initialCapital : 0,
