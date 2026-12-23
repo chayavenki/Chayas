@@ -37,6 +37,7 @@ import { evaluateTradeGate } from "./agents/tradeDecision";
 import { analyzeOptionChain } from "./agents/derivativesIntelligence";
 import { evaluateMultiTimeframeConfirmation } from "./agents/multiTimeframeConfirmation";
 import { BacktestingPanel } from "./BacktestingPanel";
+import { OptionBacktestingPanel } from "./OptionBacktestingPanel";
 
 type Page = "home" | "equity" | "stocks" | "commodity";
 type FeedStatus = "disconnected" | "connecting" | "connected" | "error";
@@ -215,6 +216,7 @@ function App() {
   const [feedStatus, setFeedStatus] = useState<FeedStatus>("disconnected");
   const [showChain, setShowChain] = useState(false);
   const [showBacktest, setShowBacktest] = useState(false);
+  const [showOptionBacktest, setShowOptionBacktest] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
   const [chainExpiry, setChainExpiry] = useState("");
   const [chainExpiries, setChainExpiries] = useState<string[]>([]);
@@ -1612,11 +1614,13 @@ function App() {
               <div className="heading-actions">
                 <button className="secondary-button" disabled={!canOpenOptions || !status.upstoxConnected || !activeInstrument} aria-label="Open real-time option chain" onClick={() => setShowChain(true)}>▦ <span>Option chain</span></button>
                 <button className="secondary-button" onClick={() => setShowBacktest((current) => !current)}>◷ <span>Backtest</span></button>
+                <button className="secondary-button" disabled={!canOpenOptions || !status.upstoxConnected || !activeInstrument} onClick={() => setShowOptionBacktest((current) => !current)}>⌁ <span>CE/PE test</span></button>
                 <button className="secondary-button" onClick={() => void refreshStatus()}>↻ <span>Refresh</span></button>
               </div>
             </div>
 
             {showBacktest && <BacktestingPanel instrumentKey={activeInstrument?.instrumentKey ?? ""} symbol={activeInstrument?.symbol ?? "No instrument selected"} connected={Boolean(status.upstoxConnected)} defaultTimeframe={timeframe} onClose={() => setShowBacktest(false)} />}
+            {showOptionBacktest && <OptionBacktestingPanel instrumentKey={activeInstrument?.instrumentKey ?? ""} symbol={activeInstrument?.symbol ?? "No instrument selected"} connected={Boolean(status.upstoxConnected && canOpenOptions)} defaultTimeframe={timeframe} onClose={() => setShowOptionBacktest(false)} />}
 
             {page === "stocks" && <section className="panel bottom-panel">
               <div className="panel-head">
