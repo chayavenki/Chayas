@@ -33,6 +33,7 @@ import {
   MarketAgentCoordinator,
   type AgentAnalysis,
 } from "./agents/marketAnalysisAgents";
+import { evaluateTradeGate } from "./agents/tradeDecision";
 
 type Page = "home" | "equity" | "stocks" | "commodity";
 type FeedStatus = "disconnected" | "connecting" | "connected" | "error";
@@ -293,7 +294,9 @@ function App() {
   const openRisk = positions.reduce((total, position) => total + position.risk, 0);
   const dailyGatePass = riskConfigured && realizedLoss + openRisk + plannedRisk <= Number(dailyLimit);
   const quoteFresh = quote !== null && Date.now() - quote.receivedAt < 60_000;
+  const tradeGate = evaluateTradeGate(agentAnalysis, modelSnapshot);
   const gates = [
+    { label: "AI multi-confirmation", pass: tradeGate.allowed && tradeGate.bias === "bullish", note: tradeGate.allowed ? `Confirmed ${tradeGate.bias} view across required agents and models` : tradeGate.reasons.join(" ") },
     { label: "Upstox market feed", pass: feedStatus === "connected" && quoteFresh, note: feedStatus === "connected" && quoteFresh ? `Live tick received ${formatTime(quote?.lastTradeTime ?? quote?.receivedAt ?? null)} IST` : "Waiting for a recent authorized Upstox quote" },
     { label: "Historical candles", pass: candles.length >= 3, note: `${candles.length} provider candles for ${timeframe}` },
     { label: "Risk limits configured", pass: riskConfigured, note: riskConfigured ? `₹${Number(riskLimit).toLocaleString("en-IN")} max risk / trade` : "Set a per-trade risk and daily loss cap" },
@@ -974,6 +977,7 @@ function App() {
     const previousTick = previousAutoTickRef.current;
     previousAutoTickRef.current = { instrumentKey: quote.instrumentKey, price: quote.lastPrice };
     if (!automation || !riskConfigured || !dailyGatePass || !riskPlan || quantity < 1
+      || !tradeGate.allowed || tradeGate.bias !== "bullish"
       || resistance === null || !previousTick || previousTick.instrumentKey !== quote.instrumentKey
       || previousTick.price >= resistance || quote.lastPrice <= resistance
       || feedStatus !== "connected" || !quoteFresh) return;
@@ -991,7 +995,7 @@ function App() {
       openedAt: Date.now(),
     }]);
     setMessage("Auto paper position opened on a live-price breakout after risk checks. No broker order was sent.");
-  }, [activeInstrument, automation, dailyGatePass, feedStatus, plannedRisk, quantity, quote, quoteFresh, resistance, riskConfigured, riskPlan]);
+  }, [activeInstrument, automation, dailyGatePass, feedStatus, plannedRisk, quantity, quote, quoteFresh, resistance, riskConfigured, riskPlan, tradeGate.allowed, tradeGate.bias]);
 
   useEffect(() => {
     if (!quote || !activeInstrument) return;
