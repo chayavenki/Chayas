@@ -1525,6 +1525,39 @@ async function serveApi(request, response, url) {
     })).filter((candle) => Number.isFinite(candle.time) && Number.isFinite(candle.close));
     return sendJson(response, 200, { candles, source: "Upstox historical candle API", timeframe, instrumentKey });
   }
+  if (url.pathname === "/api/option-contracts" && request.method === "GET") {
+    if (!hasAppAccess(request, response)) return;
+    const token = decryptToken(request);
+    if (!token) return sendJson(response, 401, { error: "Connect Upstox before requesting option contracts." });
+    const underlyingKey = url.searchParams.get("instrumentKey") ?? "";
+    const expiry = url.searchParams.get("expiry") ?? "";
+    const side = url.searchParams.get("side") ?? "";
+    if (!["CE", "PE"].includes(side)) return sendJson(response, 400, { error: "Option side must be CE or PE." });
+    const authorized = await getAuthorizedKeys([underlyingKey]);
+    if (authorized.length !== 1) return sendJson(response, 400, { error: "Underlying instrument key is not in the current Upstox instrument master." });
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(expiry) || !Number.isFinite(Date.parse(`${expiry}T00:00:00Z`))) {
+      return sendJson(response, 400, { error: "A valid expiry date is required." });
+    }
+    const master = await fetchInstrumentMaster();
+    const contracts = master.filter((item) =>
+      item.underlying_key === underlyingKey
+      && ["NSE_FO", "BSE_FO"].includes(item.segment)
+      && item.instrument_type === side
+      && new Date(Number(item.expiry)).toISOString().slice(0, 10) === expiry
+      && item.instrument_key
+      && Number.isFinite(Number(item.strike_price))
+      && Number(item.strike_price) > 0
+    ).sort((a, b) => Number(a.strike_price) - Number(b.strike_price)).slice(0, 500)
+      .map((item) => ({
+        instrumentKey: item.instrument_key,
+        symbol: item.trading_symbol,
+        side,
+        strike: Number(item.strike_price),
+        expiry,
+        lotSize: Number(item.lot_size) || 1,
+      }));
+    return sendJson(response, 200, { contracts, expiry, side, source: "Current Upstox instrument master" });
+  }
   if (url.pathname === "/api/option-chain" && request.method === "GET") {
     if (!hasAppAccess(request, response)) return;
     const token = decryptToken(request);
