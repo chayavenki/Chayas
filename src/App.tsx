@@ -307,6 +307,9 @@ function App() {
   const dailyGatePass = riskConfigured && realizedLoss + openRisk + plannedRisk <= Number(dailyLimit);
   const quoteFresh = quote !== null && Date.now() - quote.receivedAt < 60_000;
   const multiTimeframe = evaluateMultiTimeframeConfirmation(multiTimeframeCandles);
+  const usesPublicDailyHistory = timeframe === "1D"
+    && activeInstrument?.exchange.toUpperCase().includes("BSE") === true;
+
   const smartMoney = useMemo(() => analyzeSmartMoney(candles), [candles]);
   const chartCandles = usesPublicDailyHistory ? publicDailyCandles : candles;
   const chartSmartMoney = useMemo(() => usesPublicDailyHistory ? analyzeSmartMoney(chartCandles) : smartMoney, [usesPublicDailyHistory, chartCandles, smartMoney]);
@@ -791,9 +794,6 @@ function App() {
       window.clearInterval(timer);
     };
   }, [groupInstruments.equity, status?.upstoxConnected]);
-
-  const usesPublicDailyHistory = timeframe === "1D"
-    && activeInstrument?.exchange.toUpperCase().includes("BSE") === true;
 
   useEffect(() => {
     if (!activeInstrument) {
