@@ -55,9 +55,9 @@ type Position = {
   openedAt: number;
 };
 type ScreenerCandidate = {
-  instrumentKey: string; symbol: string; name: string; lastPrice: number;
+  instrumentKey: string; symbol: string; name: string; lastPrice: number | null;
   changePercent: number | null; volume: number | null; expiry: string | null;
-  callOi: number | null; putOi: number | null; pcr: number | null;
+  callOi: number | null; putOi: number | null; totalOi: number; pcr: number | null;
   maxCallOiStrike: number | null; maxPutOiStrike: number | null;
 };
 type ClosedPaperTrade = Position & {
@@ -177,7 +177,12 @@ function detectedPhoneRegion(value: string) {
 }
 
 function App() {
-  const [page, setPage] = useState<Page>("equity");
+  const [page, setPage] = useState<Page>(() => {
+    try {
+      const saved = sessionStorage.getItem("chayas.activePage");
+      return saved === "home" || saved === "equity" || saved === "stocks" || saved === "commodity" ? saved : "equity";
+    } catch { return "equity"; }
+  });
   const [firebaseAuth, setFirebaseAuth] = useState<Auth | null>(null);
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
@@ -236,6 +241,8 @@ function App() {
   const [screenerLoading, setScreenerLoading] = useState(false);
   const [screenerError, setScreenerError] = useState("");
   const [screenerScanned, setScreenerScanned] = useState(0);
+  const [marketDataUpdatedAt, setMarketDataUpdatedAt] = useState<number | null>(null);
+  const marketOverviewLoadedUidRef = useRef("");
 
   const paperStateLoadedUidRef = useRef("");
   const paperSaveTimerRef = useRef<number | null>(null);
@@ -269,14 +276,14 @@ function App() {
   indexQuoteRef.current = indexQuotes;
   quoteRef.current = quote;
   candlesRef.current = candles;
+  const currentGroup: MarketGroup = page === "stocks" ? "stocks" : page === "commodity" ? "commodity" : "equity";
   const activeInstrument = useMemo(
-    () => Object.values(groupInstruments).flat().find((item) => item.instrumentKey === selectedKey) ?? null,
-    [groupInstruments, selectedKey],
+    () => groupInstruments[currentGroup].find((item) => item.instrumentKey === selectedKey) ?? null,
+    [currentGroup, groupInstruments, selectedKey],
   );
   const activeInstrumentKeyRef = useRef(activeInstrument?.instrumentKey ?? "");
   activeInstrumentKeyRef.current = activeInstrument?.instrumentKey ?? "";
   const [modelStorageStatus, setModelStorageStatus] = useState<"loading" | "ready" | "unavailable">("loading");
-  const currentGroup: MarketGroup = page === "stocks" ? "stocks" : page === "commodity" ? "commodity" : "equity";
   const activeInstruments = groupInstruments[currentGroup];
   const filteredInstruments = currentGroup === "stocks" && search.trim().length < 2
     ? []
@@ -404,15 +411,30 @@ function App() {
     setScreenerLoading(true);
     setScreenerError("");
     try {
-      const result = await api<{ candidates: ScreenerCandidate[]; scanned: number }>("/api/stock-screener");
+      const result = await api<{ candidates: ScreenerCandidate[]; scanned: number; generatedAt?: number }>("/api/stock-screener");
       setScreenerCandidates(result.candidates);
       setScreenerScanned(result.scanned);
+      setMarketDataUpdatedAt(result.generatedAt ?? Date.now());
+      const uid = status?.user?.uid;
+      if (uid) {
+        try {
+          const cacheKey = `chayas.market-overview:${uid}`;
+          const previous = JSON.parse(localStorage.getItem(cacheKey) ?? "{}");
+          localStorage.setItem(cacheKey, JSON.stringify({
+            ...previous,
+            instruments: groupInstruments,
+            screenerCandidates: result.candidates,
+            screenerScanned: result.scanned,
+            updatedAt: result.generatedAt ?? Date.now(),
+          }));
+        } catch { /* Browser storage may be unavailable or full. */ }
+      }
     } catch (error) {
       setScreenerError(error instanceof Error ? error.message : "Could not run the NSE stock screener.");
     } finally {
       setScreenerLoading(false);
     }
-  }, []);
+  }, [groupInstruments, status?.user?.uid]);
 
   const flushPaperState = useCallback(async () => {
     const uid = status?.authenticated ? status.user?.uid : "";
@@ -704,40 +726,129 @@ function App() {
   }, [paperTradeDate, positions]);
 
   useEffect(() => {
-    if (!status?.authenticated) return;
-    const trimmedSearch = search.trim();
-    if (currentGroup === "stocks" && trimmedSearch.length < 2) {
-      setGroupInstruments((current) => ({ ...current, stocks: [] }));
-      setCatalogLoading(false);
+    if (!status?.authenticated || !status.user?.uid) return;
+    const uid = status.user.uid;
+    const cacheKey = `chayas.market-overview:${uid}`;
+    let cancelled = false;
+    let hasCachedOverview = false;
+    try {
+      const cached = JSON.parse(localStorage.getItem(cacheKey) ?? "null");
+      if (cached && cached.instruments && typeof cached.instruments === "object") {
+        const instruments = cached.instruments as Partial<Record<MarketGroup, Instrument[]>>;
+        setGroupInstruments((current) => ({
+          equity: Array.isArray(instruments.equity) ? instruments.equity : current.equity,
+          stocks: Array.isArray(instruments.stocks) ? instruments.stocks : current.stocks,
+          commodity: Array.isArray(instruments.commodity) ? instruments.commodity : current.commodity,
+        }));
+        if (Array.isArray(cached.screenerCandidates)) setScreenerCandidates(cached.screenerCandidates);
+        if (Number.isFinite(cached.screenerScanned)) setScreenerScanned(cached.screenerScanned);
+        if (Number.isFinite(cached.updatedAt)) setMarketDataUpdatedAt(cached.updatedAt);
+        if (cached.quotes && typeof cached.quotes === "object") setIndexQuotes(cached.quotes);
+        hasCachedOverview = true;
+        marketOverviewLoadedUidRef.current = uid;
+      }
+    } catch { /* Ignore a malformed or unavailable browser cache. */ }
+
+    if (hasCachedOverview || marketOverviewLoadedUidRef.current === uid) return;
+    const controller = new AbortController();
+    setCatalogLoading(true);
+    setScreenerLoading(Boolean(status.upstoxConnected));
+    const loadOverview = async () => {
+      const jobs = [
+        api<{ instruments: Instrument[] }>(`/api/instruments?group=equity`, { signal: controller.signal }),
+        api<{ instruments: Instrument[] }>(`/api/instruments?group=commodity`, { signal: controller.signal }),
+        status.upstoxConnected
+          ? api<{ candidates: ScreenerCandidate[]; scanned: number; generatedAt?: number }>("/api/stock-screener", { signal: controller.signal })
+          : Promise.resolve(null),
+      ] as const;
+      const [equityResult, commodityResult, screenerResult] = await Promise.allSettled(jobs);
+      if (cancelled) return;
+      const nextInstruments = { ...groupInstruments };
+      if (equityResult.status === "fulfilled") nextInstruments.equity = equityResult.value.instruments;
+      else setPageError(equityResult.reason instanceof Error ? equityResult.reason.message : "Could not load equity indices.");
+      if (commodityResult.status === "fulfilled") nextInstruments.commodity = commodityResult.value.instruments;
+      else setPageError(commodityResult.reason instanceof Error ? commodityResult.reason.message : "Could not load MCX commodities.");
+      setGroupInstruments(nextInstruments);
+      let candidates = screenerCandidates;
+      let scanned = screenerScanned;
+      let updatedAt = marketDataUpdatedAt ?? Date.now();
+      if (screenerResult.status === "fulfilled" && screenerResult.value) {
+        candidates = screenerResult.value.candidates;
+        scanned = screenerResult.value.scanned;
+        updatedAt = screenerResult.value.generatedAt ?? Date.now();
+        setScreenerCandidates(candidates);
+        setScreenerScanned(scanned);
+        setScreenerError("");
+      } else if (screenerResult.status === "rejected") {
+        setScreenerError(screenerResult.reason instanceof Error ? screenerResult.reason.message : "Could not load the NSE OI ranking.");
+      }
+      setMarketDataUpdatedAt(updatedAt);
+      const allKeys = [...nextInstruments.equity, ...nextInstruments.commodity, ...candidates]
+        .map((item) => item.instrumentKey).filter(Boolean);
+      let quotes: Record<string, Quote> = {};
+      if (status.upstoxConnected && allKeys.length > 0) {
+        try {
+          const uniqueKeys = [...new Set(allKeys)];
+          const quoteResults = await Promise.all(Array.from({ length: Math.ceil(uniqueKeys.length / 100) }, (_, index) =>
+            api<{ quotes: Record<string, Quote> }>(`/api/quotes?keys=${encodeURIComponent(uniqueKeys.slice(index * 100, (index + 1) * 100).join(","))}`, { signal: controller.signal }),
+          ));
+          quotes = Object.assign({}, ...quoteResults.map((result) => result.quotes));
+          if (!cancelled) setIndexQuotes(quotes);
+        } catch (error) {
+          if (!cancelled) setPageError(error instanceof Error ? error.message : "Could not load market overview quotes.");
+        }
+      }
+      if (!cancelled) {
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({
+            instruments: nextInstruments, screenerCandidates: candidates,
+            screenerScanned: scanned, updatedAt, quotes,
+          }));
+        } catch { /* Browser storage may be unavailable or full. */ }
+        marketOverviewLoadedUidRef.current = uid;
+        setCatalogLoading(false);
+        setScreenerLoading(false);
+      }
+    };
+    void loadOverview().catch((error: unknown) => {
+      if (!cancelled) {
+        setPageError(error instanceof Error ? error.message : "Could not load market overview.");
+        setCatalogLoading(false);
+        setScreenerLoading(false);
+      }
+    });
+    return () => { cancelled = true; controller.abort(); };
+  }, [status?.authenticated, status?.user?.uid, status?.upstoxConnected]);
+
+  useEffect(() => {
+    try { sessionStorage.setItem("chayas.activePage", page); } catch { /* Optional page preference. */ }
+  }, [page]);
+
+  useEffect(() => {
+    if (!status?.authenticated || search.trim().length < 2) {
+      if (search.trim().length < 2) setGroupInstruments((current) => current.stocks.length ? { ...current, stocks: [] } : current);
       return;
     }
     const controller = new AbortController();
-    const delay = currentGroup === "stocks" ? 300 : 0;
-    setCatalogLoading(true);
     const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({ group: currentGroup });
-      if (currentGroup === "stocks") params.set("q", trimmedSearch);
+      setCatalogLoading(true);
+      const params = new URLSearchParams({ group: "stocks", q: search.trim() });
       void api<{ instruments: Instrument[] }>(`/api/instruments?${params}`, { signal: controller.signal })
-        .then(({ instruments }) => {
-          setGroupInstruments((current) => ({ ...current, [currentGroup]: instruments }));
-          setPageError("");
-          if (instruments.length > 0 && !instruments.some((item) => item.instrumentKey === selectedKey)) {
-            setSelectedKey(instruments[0].instrumentKey);
-          }
-        })
+        .then(({ instruments }) => setGroupInstruments((current) => ({ ...current, stocks: instruments })))
         .catch((error: unknown) => {
-          if (controller.signal.aborted) return;
-          setPageError(error instanceof Error ? error.message : "Could not load the Upstox instrument master.");
+          if (!controller.signal.aborted) setPageError(error instanceof Error ? error.message : "Could not search NSE stocks.");
         })
-        .finally(() => {
-          if (!controller.signal.aborted) setCatalogLoading(false);
-        });
-    }, delay);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [currentGroup, search, selectedKey, status?.authenticated]);
+        .finally(() => { if (!controller.signal.aborted) setCatalogLoading(false); });
+    }, 300);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [search, status?.authenticated]);
+
+  useEffect(() => {
+    const instruments = groupInstruments[currentGroup];
+    if (instruments.length > 0 && !instruments.some((item) => item.instrumentKey === selectedKey)) {
+      setSelectedKey(instruments[0].instrumentKey);
+    }
+  }, [currentGroup, groupInstruments, selectedKey]);
 
   useEffect(() => {
     setQuote(null);
@@ -1070,7 +1181,6 @@ function App() {
 
   function choosePage(next: Page) {
     setPage(next);
-    setSearch("");
   }
 
   function switchToSignIn() {
@@ -1558,7 +1668,7 @@ function App() {
 
   const currentPageTitle = page === "home" ? "Overview" : page === "equity" ? "Equity Indices" : page === "stocks" ? "Stocks" : "Commodities";
   const liveBadge = status.upstoxConnected && feedStatus === "connected" ? "LIVE · UPSTOX" : status.upstoxConnected ? "UPSTOX · CONNECTING" : "NOT CONNECTED";
-  const canOpenOptions = currentGroup !== "commodity";
+  const canOpenOptions = true;
 
   return (
     <div className={`app-shell ${sunlightMode ? "sunlight-mode" : ""}`}>
@@ -1607,7 +1717,7 @@ function App() {
         ) : (
           <div className="content">
             <div className="page-heading">
-              <div><div className="eyebrow">{page === "equity" ? "UPSTOX · INDEX DATA" : page === "stocks" ? "UPSTOX · NSE / BSE EQUITY" : "UPSTOX · MCX FUTURES"}</div><h1>{currentPageTitle}</h1><p>Live quotes and historical candles from your authorized Upstox account.</p></div>
+              <div><div className="eyebrow">{page === "equity" ? "UPSTOX · INDEX DATA" : page === "stocks" ? "UPSTOX · NSE F&amp;O · TOTAL OI RANKING" : "UPSTOX · MCX FUTURES + OPTIONS"}</div><h1>{currentPageTitle}</h1><p>Live quotes and historical candles from your authorized Upstox account.</p></div>
               <div className="heading-actions">
                 <button className="secondary-button" disabled={!canOpenOptions || !status.upstoxConnected || !activeInstrument} aria-label="Open real-time option chain" onClick={() => setShowChain(true)}>▦ <span>Option chain</span></button>
                 <button className="secondary-button" onClick={() => setShowBacktest((current) => !current)}>◷ <span>Backtest</span></button>
@@ -1621,24 +1731,24 @@ function App() {
 
             {page === "stocks" && <section className="panel bottom-panel">
               <div className="panel-head">
-                <div><h3>NSE F&amp;O stock scan</h3><span className="panel-subtitle">Scans eligible NSE F&amp;O stocks using current cash quotes, then checks nearest-expiry option open interest.</span></div>
+                <div><h3>NSE F&amp;O stock scan</h3><span className="panel-subtitle">Ranks NSE F&amp;O stocks by combined call + put open interest from the nearest listed expiry.</span></div>
                 <button className="secondary-button" disabled={!status.upstoxConnected || screenerLoading} onClick={() => void runStockScreener()}>{screenerLoading ? "Scanning…" : "Run market scan"}</button>
               </div>
-              <p className="microcopy">The scan ranks the largest absolute daily price moves among stocks with listed options; it is a research shortlist, not a buy/sell signal. OI and PCR are positioning context, not directional proof.</p>
+              <p className="microcopy">Top 10 are ranked by combined CE + PE open interest (nearest expiry). OI and PCR describe positioning; they are not directional proof.</p>
               {screenerError && <div className="auth-error" role="alert">{screenerError}</div>}
               {screenerCandidates.length > 0 && <>
-                <div className="panel-subtitle">Scanned {screenerScanned} eligible stocks · nearest expiry option data</div>
+                <div className="panel-subtitle">Scanned {screenerScanned} eligible NSE F&amp;O stocks · nearest expiry · ranked by total OI{marketDataUpdatedAt ? ` · ${formatTime(marketDataUpdatedAt)} IST` : ""}</div>
                 <div className="position-list">{screenerCandidates.map((item) => <button className="position-row" key={item.instrumentKey} onClick={() => { setSelectedKey(item.instrumentKey); setSearch(item.symbol); }} type="button">
                   <b>{item.symbol}</b><span>{item.name}</span>
                   <span className={item.changePercent !== null && item.changePercent >= 0 ? "positive" : "negative"}>{item.changePercent === null ? "—" : `${item.changePercent >= 0 ? "+" : ""}${item.changePercent.toFixed(2)}%`}</span>
                   <span>Vol {item.volume === null ? "—" : fmtCompact(item.volume)}</span>
                   <span>PCR {item.pcr === null ? "—" : item.pcr.toFixed(2)}</span>
-                  <span>Call OI {item.callOi === null ? "—" : fmtCompact(item.callOi)}</span>
+                  <span>Call OI {item.callOi === null ? "—" : fmtCompact(item.callOi)}</span><span>Total OI {fmtCompact(item.totalOi)}</span>
                   <span>Put OI {item.putOi === null ? "—" : fmtCompact(item.putOi)}</span>
                   <span>Max CE/PE {item.maxCallOiStrike ?? "—"} / {item.maxPutOiStrike ?? "—"}</span>
                 </button>)}</div>
               </>}
-              {!screenerLoading && screenerCandidates.length === 0 && !screenerError && <div className="empty-positions">Run the scan to load current NSE F&amp;O stock candidates and option OI context.</div>}
+              {!screenerLoading && screenerCandidates.length === 0 && !screenerError && <div className="empty-positions">No option-chain OI data is available for eligible NSE F&amp;O stocks right now.</div>}
             </section>}
 
             <section className="instrument-strip" aria-label="Instruments">
