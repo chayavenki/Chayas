@@ -48,6 +48,12 @@ type Position = {
   automatic: boolean;
   openedAt: number;
 };
+type ScreenerCandidate = {
+  instrumentKey: string; symbol: string; name: string; lastPrice: number;
+  changePercent: number | null; volume: number | null; expiry: string | null;
+  callOi: number | null; putOi: number | null; pcr: number | null;
+  maxCallOiStrike: number | null; maxPutOiStrike: number | null;
+};
 type ClosedPaperTrade = Position & {
   exit: number;
   pnl: number;
@@ -217,6 +223,11 @@ function App() {
   const [realizedLoss, setRealizedLoss] = useState(0);
   const [tradeHistory, setTradeHistory] = useState<ClosedPaperTrade[]>([]);
   const [paperTradeDate, setPaperTradeDate] = useState(indiaDateKey());
+  const [screenerCandidates, setScreenerCandidates] = useState<ScreenerCandidate[]>([]);
+  const [screenerLoading, setScreenerLoading] = useState(false);
+  const [screenerError, setScreenerError] = useState("");
+  const [screenerScanned, setScreenerScanned] = useState(0);
+
   const paperStateLoadedUidRef = useRef("");
   const paperSaveTimerRef = useRef<number | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -370,6 +381,20 @@ function App() {
       }
     }));
   }, [saveTickModel]);
+
+  const runStockScreener = useCallback(async () => {
+    setScreenerLoading(true);
+    setScreenerError("");
+    try {
+      const result = await api<{ candidates: ScreenerCandidate[]; scanned: number }>("/api/stock-screener");
+      setScreenerCandidates(result.candidates);
+      setScreenerScanned(result.scanned);
+    } catch (error) {
+      setScreenerError(error instanceof Error ? error.message : "Could not run the NSE stock screener.");
+    } finally {
+      setScreenerLoading(false);
+    }
+  }, []);
 
   const clearAccountState = useCallback(() => {
     socketRef.current?.close();
@@ -1492,6 +1517,28 @@ function App() {
                 <button className="secondary-button" onClick={() => void refreshStatus()}>↻ <span>Refresh</span></button>
               </div>
             </div>
+
+            {page === "stocks" && <section className="panel bottom-panel">
+              <div className="panel-head">
+                <div><h3>NSE F&amp;O stock scan</h3><span className="panel-subtitle">Scans eligible NSE F&amp;O stocks using current cash quotes, then checks nearest-expiry option open interest.</span></div>
+                <button className="secondary-button" disabled={!status.upstoxConnected || screenerLoading} onClick={() => void runStockScreener()}>{screenerLoading ? "Scanning…" : "Run market scan"}</button>
+              </div>
+              <p className="microcopy">The scan ranks the largest absolute daily price moves among stocks with listed options; it is a research shortlist, not a buy/sell signal. OI and PCR are positioning context, not directional proof.</p>
+              {screenerError && <div className="auth-error" role="alert">{screenerError}</div>}
+              {screenerCandidates.length > 0 && <>
+                <div className="panel-subtitle">Scanned {screenerScanned} eligible stocks · nearest expiry option data</div>
+                <div className="position-list">{screenerCandidates.map((item) => <button className="position-row" key={item.instrumentKey} onClick={() => { setSelectedKey(item.instrumentKey); setSearch(item.symbol); }} type="button">
+                  <b>{item.symbol}</b><span>{item.name}</span>
+                  <span className={item.changePercent !== null && item.changePercent >= 0 ? "positive" : "negative"}>{item.changePercent === null ? "—" : `${item.changePercent >= 0 ? "+" : ""}${item.changePercent.toFixed(2)}%`}</span>
+                  <span>Vol {item.volume === null ? "—" : fmtCompact(item.volume)}</span>
+                  <span>PCR {item.pcr === null ? "—" : item.pcr.toFixed(2)}</span>
+                  <span>Call OI {item.callOi === null ? "—" : fmtCompact(item.callOi)}</span>
+                  <span>Put OI {item.putOi === null ? "—" : fmtCompact(item.putOi)}</span>
+                  <span>Max CE/PE {item.maxCallOiStrike ?? "—"} / {item.maxPutOiStrike ?? "—"}</span>
+                </button>)}</div>
+              </>}
+              {!screenerLoading && screenerCandidates.length === 0 && !screenerError && <div className="empty-positions">Run the scan to load current NSE F&amp;O stock candidates and option OI context.</div>}
+            </section>}
 
             <section className="instrument-strip" aria-label="Instruments">
               {page === "stocks" && <label className="instrument-search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search Indian stocks" aria-label="Search Indian stocks" /></label>}
