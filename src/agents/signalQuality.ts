@@ -32,7 +32,7 @@ const MIN_LABELS = 100;
 const MIN_ROLLING_ACCURACY = 0.55;
 const MIN_UP_PROBABILITY = 0.58;
 const MAX_DOWN_PROBABILITY = 0.42;
-const QUALIFICATION_SCORE = 90;
+const QUALIFICATION_SCORE = 80;
 
 /**
  * A conservative setup-quality filter, not a prediction or probability of profit.
