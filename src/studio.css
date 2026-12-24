@@ -141,3 +141,51 @@ body { background: radial-gradient(ellipse at 70% -20%, rgba(54, 91, 153, .18), 
   background: #fff !important; box-shadow: 0 8px 28px rgba(20, 39, 65, .055) !important;
 }
 .sunlight-mode .instrument-card.active { background: #edf4ff !important; }
+
+/* Studio-style authentication experience; existing access-code workflow is unchanged. */
+.auth-page {
+  min-height: 100vh; display: grid; place-items: center; padding: 28px 16px;
+  background: radial-gradient(ellipse at 50% 0%, rgba(78, 119, 194, .2), transparent 48%), #080d16;
+}
+.auth-card {
+  width: min(100%, 440px); padding: 30px; border-radius: 18px;
+  background: linear-gradient(155deg, rgba(20, 32, 49, .98), rgba(11, 19, 31, .99));
+  border: 1px solid rgba(151, 177, 211, .2);
+  box-shadow: 0 28px 90px rgba(0,0,0,.38);
+}
+.auth-brand { padding: 0; height: auto; margin: 0 0 30px; }
+.auth-card .brand-mark { width: 42px; height: 42px; border-radius: 14px; font-size: 22px; }
+.auth-mode {
+  display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 4px;
+  padding: 4px; margin-bottom: 23px; border: 1px solid var(--studio-border);
+  border-radius: 10px; background: rgba(0,0,0,.16);
+}
+.auth-mode button {
+  min-width: 0; height: 36px; border: 0; border-radius: 7px; background: transparent;
+  color: #8c9db3; font-size: 11px; transition: background .18s ease, color .18s ease;
+}
+.auth-mode button.active { color: #e9f0fb; background: rgba(121, 158, 224, .2); box-shadow: inset 0 0 0 1px rgba(145, 180, 245, .18); }
+.auth-card h1 { margin: 0 0 8px; font: 700 25px Manrope, "Segoe UI", sans-serif; letter-spacing: -.7px; color: #f1f5fb; }
+.auth-card > p { margin: 0 0 22px; color: #93a2b6; font-size: 11px; line-height: 1.65; }
+.auth-card form { display: grid; gap: 14px; }
+.auth-card form label { display: grid; gap: 7px; color: #c1ccda; font-size: 10px; font-weight: 650; }
+.auth-card form input {
+  width: 100%; height: 43px; padding: 0 12px; border: 1px solid rgba(151,177,211,.2);
+  border-radius: 8px; outline: 0; background: rgba(4,10,18,.56); color: #edf3fb; font-size: 12px;
+}
+.auth-card form input:focus { border-color: #8fb2f6; box-shadow: 0 0 0 3px rgba(110,151,224,.13); }
+.auth-card .phone-region, .auth-card .auth-footnote { color: #8798ad; font-size: 9px; line-height: 1.6; }
+.auth-card .full-button { width: 100%; min-height: 43px; justify-content: center; margin-top: 4px; }
+.auth-card .auth-error, .auth-card .auth-success { border-radius: 8px; line-height: 1.5; }
+.sunlight-mode .auth-page { background: radial-gradient(ellipse at 50% 0%, #dce9ff, transparent 55%), #f3f6fb; }
+.sunlight-mode .auth-card { background: #fff !important; }
+.sunlight-mode .auth-card h1 { color: #111827 !important; }
+.sunlight-mode .auth-card > p, .sunlight-mode .auth-card form label { color: #374151 !important; }
+.sunlight-mode .auth-mode { background: #edf2f8; }
+.sunlight-mode .auth-mode button { color: #475569; }
+.sunlight-mode .auth-mode button.active { color: #10233e; background: #dbeafe; }
+.sunlight-mode .auth-card form input { background: #fff !important; color: #111827 !important; border-color: #94a3b8 !important; }
+@media (max-width: 480px) {
+  .auth-card { padding: 23px 19px; border-radius: 14px; }
+  .auth-brand { margin-bottom: 24px; }
+}
