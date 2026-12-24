@@ -1,11 +1,13 @@
 import type { AgentAnalysis, AgentFinding, MarketBias } from "./marketAnalysisAgents";
 import type { LiveTickModelSnapshot } from "../models/liveTickModels";
 import type { MultiTimeframeConfirmation } from "./multiTimeframeConfirmation";
+import { evaluateSignalQuality } from "./signalQuality";
 
 export interface TradeGateResult {
   allowed: boolean;
   bias: MarketBias;
   reasons: string[];
+  qualityScore: number;
 }
 
 const REQUIRED_AGENTS = ["trend", "structure", "volume", "technical", "smart-money", "model", "data-quality"];
@@ -17,6 +19,15 @@ export function evaluateTradeGate(
   multiTimeframe: MultiTimeframeConfirmation | null = null,
 ): TradeGateResult {
   const reasons: string[] = [];
+  const quality = evaluateSignalQuality({
+    analysis,
+    model,
+    multiTimeframe,
+    // Agent analysis timestamps originate from the live feed tick timestamp.
+    quoteReceivedAt: analysis?.updatedAt ?? null,
+    now,
+  });
+
   if (!multiTimeframe?.allowed) {
     reasons.push(...(multiTimeframe?.reasons ?? ["Waiting for multi-timeframe confirmation."]));
   }
@@ -25,7 +36,12 @@ export function evaluateTradeGate(
   }
   if (!analysis) {
     reasons.push("Waiting for fresh market-agent analysis.");
-    return { allowed: false, bias: "neutral", reasons };
+    return {
+      allowed: false,
+      bias: "neutral",
+      reasons: [...new Set([...reasons, ...quality.reasons])],
+      qualityScore: quality.score,
+    };
   }
 
   const ageMs = now - analysis.updatedAt;
@@ -73,9 +89,13 @@ export function evaluateTradeGate(
     if (!probabilitiesAgree) reasons.push("Neural and logistic predictions do not strongly confirm the same direction.");
   }
 
+  reasons.push(...quality.reasons);
+  const uniqueReasons = [...new Set(reasons)];
+  const allowed = uniqueReasons.length === 0 && quality.allowed;
   return {
-    allowed: reasons.length === 0,
-    bias: reasons.length === 0 ? directionalBias : "neutral",
-    reasons,
+    allowed,
+    bias: allowed ? directionalBias : "neutral",
+    reasons: uniqueReasons,
+    qualityScore: quality.score,
   };
 }

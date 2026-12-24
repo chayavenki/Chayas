@@ -332,9 +332,11 @@ function App() {
   const multiTimeframe = evaluateMultiTimeframeConfirmation(multiTimeframeCandles);
   const smartMoney = useMemo(() => analyzeSmartMoney(candles), [candles]);
   const tradeGate = evaluateTradeGate(agentAnalysis, modelSnapshot, Date.now(), multiTimeframe);
+  const signalQualityNote = `Conservative setup-quality score ${tradeGate.qualityScore}/100; this is a confirmation score, not a win probability.`;
   const gates = [
     { label: "5m / 15m / 1h alignment", pass: multiTimeframe.allowed, note: multiTimeframe.allowed ? `All timeframes confirm ${multiTimeframe.bias}` : [...multiTimeframe.reasons, ...multiTimeframe.findings.map((item) => `${item.timeframe}: ${item.detail}`)].join(" ") },
     { label: "AI multi-confirmation", pass: tradeGate.allowed && tradeGate.bias === "bullish", note: tradeGate.allowed ? `Confirmed ${tradeGate.bias} view across required agents, models and timeframes` : tradeGate.reasons.join(" ") },
+    { label: `Signal quality · ${tradeGate.qualityScore}/100`, pass: tradeGate.allowed && tradeGate.qualityScore >= 80, note: `${signalQualityNote} ${tradeGate.allowed ? "All hard gates passed." : tradeGate.reasons.join(" ")}` },
     { label: "Upstox market feed", pass: feedStatus === "connected" && quoteFresh, note: feedStatus === "connected" && quoteFresh ? `Live tick received ${formatTime(quote?.lastTradeTime ?? quote?.receivedAt ?? null)} IST` : "Waiting for a recent authorized Upstox quote" },
     { label: "Historical candles", pass: candles.length >= 3, note: `${candles.length} provider candles for ${timeframe}` },
     { label: "Risk limits configured", pass: riskConfigured, note: riskConfigured ? `₹${Number(riskLimit).toLocaleString("en-IN")} max risk / trade` : "Set a per-trade risk and daily loss cap" },
